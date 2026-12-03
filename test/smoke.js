@@ -668,6 +668,13 @@ async function main() {
     assert.ok(/5 nuit/.test(cn[0].body), 'la notification résume le nombre de nuits : ' + cn[0].body);
     ok(await alice.put('/api/custody', { date_from: '2026-12-14', date_to: '2026-12-18', child_ids: [kid1], parent_id: A }), 200);
     assert.strictEqual((await custNotifs()).length, c0 + 1, 'aucune nuit réellement changée = pas de notification');
+    // Demande d'échange qui ne changerait rien (déjà chez Alice) = erreur de sens, refusée avec un message clair
+    r = await alice.post('/api/swaps', { recipient_id: B, child_ids: [kid1], date_from: '2026-12-14', date_to: '2026-12-18', new_parent_id: A });
+    ok(r, 400, 'échange sans effet refusé'); assert.ok(/Aucun changement/.test(r.body.error || r.body.message || JSON.stringify(r.body)), 'message explicite');
+    const sNo = (await alice.post('/api/swaps', { recipient_id: B, child_ids: [kid1], date_from: '2026-12-14', date_to: '2026-12-18', new_parent_id: B })).body.id;
+    assert.ok(sNo, "la demande dans le bon sens (Bob garde l'enfant) passe");
+    ok(await alice.put(`/api/swaps/${sNo}`, { new_parent_id: A }), 400, 'modifier une demande pour la rendre sans effet est refusé aussi');
+    ok(await alice.post(`/api/swaps/${sNo}/cancel`), 200);
     ok(await alice.put('/api/custody', { date_from: '2026-12-21', date_to: '2026-12-22', child_ids: [kid1, kid2], parent_id: A }), 200);
     assert.strictEqual((await custNotifs()).length, c0 + 2, 'deux enfants en une saisie = une seule notification');
     const hn = async () => (await bob.get('/api/notifications')).body.filter((n) => n.title.includes("lieu/heure d'échange")).length;

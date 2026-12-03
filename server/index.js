@@ -2454,6 +2454,14 @@ api.get('/custody/stats/detail', (req, res) => {
 });
 
 /* Demandes d'échange de garde */
+// Refuse une demande qui ne changerait rien (toutes les nuits sont déjà chez le parent demandé) : le plus souvent
+// une erreur de sens (« qui aura les enfants ? ») plutôt qu'une vraie demande.
+function assertSwapChangesSomething(kids, from, to, parentId) {
+  const dates = datesBetween(from, to);
+  const cur = db.prepare('SELECT parent_id FROM custody_nights WHERE date=? AND child_id=?');
+  const same = kids.every((c) => dates.every((d) => { const n = cur.get(d, c); return n && n.parent_id === parentId; }));
+  if (same) throw bad(`Aucun changement : ${kids.length > 1 ? 'les enfants sont' : "l'enfant est"} déjà chez ${(db.prepare('SELECT name FROM users WHERE id=?').get(parentId) || {}).name || 'ce parent'} sur toute cette période. Choisissez l'autre parent dans « Qui aura les enfants ? ».`);
+}
 const swapPeriod = (s) => (s.date_from === s.date_to ? `Nuit du ${frDay(s.date_from)}` : `Du ${frDay(s.date_from)} au ${frDay(s.date_to)}`);
 api.get('/swaps', (req, res) => {
   const rows = db.prepare('SELECT * FROM swap_requests WHERE requester_id=? OR recipient_id=? ORDER BY id DESC LIMIT 40').all(req.user.id, req.user.id);
@@ -2470,6 +2478,7 @@ api.post('/swaps', (req, res) => {
   const np = Number(new_parent_id);
   if (np !== req.user.id && np !== rid) throw bad('Le parent concerné doit être vous ou le destinataire.');
   checkCustodyParent(kids, np);
+  assertSwapChangesSomething(kids, date_from, date_to, np);
   const r = db.prepare('INSERT INTO swap_requests(requester_id,recipient_id,child_ids,date_from,date_to,new_parent_id,message,location,time) VALUES(?,?,?,?,?,?,?,?,?)')
     .run(req.user.id, rid, JSON.stringify(kids), date_from, date_to, np, message ? String(message).trim().slice(0, 500) : null,
       location ? String(location).trim().slice(0, 200) : null, time || null);
@@ -2522,6 +2531,7 @@ api.put('/swaps/:id', (req, res) => {
   if (np !== s.requester_id && np !== s.recipient_id) throw bad('Le parent concerné doit être vous ou le destinataire.');
   const kids = parseJ(s.child_ids, []).filter(childExists);
   checkCustodyParent(kids, np);
+  assertSwapChangesSomething(kids, dateFrom, dateTo, np);
   const location = b.location !== undefined ? (b.location ? String(b.location).trim().slice(0, 200) : null) : s.location;
   const message = b.message !== undefined ? (b.message ? String(b.message).trim().slice(0, 500) : null) : s.message;
   const r = db.prepare("UPDATE swap_requests SET date_from=?, date_to=?, new_parent_id=?, location=?, time=?, message=? WHERE id=? AND status='pending'")

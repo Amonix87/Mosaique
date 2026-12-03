@@ -389,6 +389,8 @@ Les autres parents sont prévenus à chaque changement de garde :
 - **Lieu / heure d'échange ponctuels** : créés, modifiés ou supprimés.
 - **Demandes d'échange** : demande, acceptation ou refus, **modification** (dates, qui aura les enfants, lieu, heure, message — tant que la demande est en attente), **annulation** par le demandeur, **suppression** de l'historique. Le demandeur retrouve les boutons « Modifier » et « Annuler la demande » sur ses demandes en attente, et une corbeille sur ses demandes passées.
 
+Dans le formulaire de demande, « Qui aura les enfants ? » propose **par défaut l'inverse de la situation actuelle** : si les enfants dorment chez vous sur la période choisie, la demande propose de les confier à l'autre parent, et réciproquement (le formulaire indique « Actuellement chez … »). Une demande qui ne changerait **rien** (toutes les nuits déjà chez le parent demandé) est refusée avec un message explicite, à la création comme à la modification.
+
 Supprimer une demande **déjà acceptée** ne remet pas les nuits comme avant : le planning reste tel quel (à corriger dans la grille si besoin).
 
 ## Installation sur l'écran d'accueil et notifications push

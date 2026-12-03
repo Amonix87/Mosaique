@@ -225,9 +225,17 @@ export async function garde(root) {
     const possibleParents = possibleCustodyParents(chosenKids);
     const recipientOptions = others.filter((u) => possibleParents.some((p) => p.id === u.id));
     if (!recipientOptions.length) return toast("Aucun autre parent désigné pour les enfants sélectionnés.", true);
+    // Une demande d'échange sert à CHANGER de parent : on propose donc par défaut l'inverse de la situation
+    // actuelle (si les enfants sont chez moi cette nuit-là, je propose qu'ils aillent chez l'autre, et réciproquement).
+    const holders = new Set();
+    if (sel && chosenKids) for (const n of nights) if (chosenKids.includes(n.child_id) && n.date >= sel.from && n.date <= sel.to) holders.add(n.parent_id);
+    const holder = holders.size === 1 ? [...holders][0] : null;
+    const recipientDefault = recipientOptions[0].id;
+    const newParentDefault = holder === me ? recipientDefault : me;
     formModal("Demande d'échange de garde", [
-      { name: 'recipient_id', label: 'À qui demandez-vous ?', type: 'select', value: recipientOptions[0].id, options: recipientOptions.map((u) => opt(u.id, u.name)) },
-      { name: 'new_parent_id', label: 'Qui aura les enfants ?', type: 'select', value: me, options: [opt(me, 'Moi'), ...recipientOptions.map((u) => opt(u.id, u.name))], hint: "Doit être vous ou la personne sollicitée." },
+      { name: 'recipient_id', label: 'À qui demandez-vous ?', type: 'select', value: recipientDefault, options: recipientOptions.map((u) => opt(u.id, u.name)) },
+      { name: 'new_parent_id', label: 'Qui aura les enfants ?', type: 'select', value: newParentDefault, options: [opt(me, 'Moi'), ...recipientOptions.map((u) => opt(u.id, u.name))],
+        hint: `${holder ? `Actuellement chez ${holder === me ? 'vous' : userName(holder)} sur cette période. ` : holders.size > 1 ? 'Période partagée entre plusieurs parents. ' : ''}Doit être vous ou la personne sollicitée.` },
       { name: 'child_ids', label: 'Enfants', type: 'checkboxes', value: chosenKids, options: myEditableGardeChildren().map((c) => opt(c.id, c.name)) },
       { name: 'date_from', label: 'Première nuit', type: 'date', value: sel.from, required: true },
       { name: 'date_to', label: 'Dernière nuit', type: 'date', value: sel.to, required: true },
