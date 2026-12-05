@@ -22,7 +22,7 @@ const periodLabel = (a, b) => (a === b ? fmtDayY(a) : `du ${fmtDayY(a)} au ${fmt
 export async function conges(root) {
   if (year === null) { const now = new Date(); year = now.getMonth() === 11 ? now.getFullYear() + 1 : now.getFullYear(); }
   if (view === null) view = isNarrow() ? 'holidays' : 'year';
-  let leaves = []; let nights = []; let holidays = []; let people = []; let kidsNS = []; let feries = []; let ferieSet = new Set();
+  let leaves = []; let nights = []; let holidays = []; let people = []; let kidsNS = []; let kidsShared = []; let feries = []; let ferieSet = new Set();
 
   const betaBox = h('div');
   const controls = h('div', { class: 'stack' });
@@ -46,7 +46,7 @@ export async function conges(root) {
       ...zones().map((z) => get(`/holidays?zone=${z}`)),
     ]);
     if (my !== seq) return;
-    leaves = l; nights = n; people = p; kidsNS = k;
+    leaves = l; nights = n; people = p; kidsNS = k.filter((x) => !x.shared); kidsShared = k.filter((x) => x.shared);
     // Une même période de vacances commune à plusieurs zones n'apparaît qu'une fois.
     const seen = new Map();
     for (const r of hol) {
@@ -110,10 +110,11 @@ export async function conges(root) {
     return h('div', { class: 'lv-legend' }, sw('approved', 'Validé'), sw('requested', 'Demandé'), sw('wish', 'Souhaité'),
       sw('approved imposed', 'Imposé'), h('span', { class: 'lv-legend-item' }, h('span', { class: 'lv-swatch hol' }), 'Vacances scolaires et jours fériés'),
       h('span', { class: 'lv-legend-item' }, h('span', { class: 'lv-swatch off' }), 'Non travaillé'),
-      kidsNS.length ? [
+      kidsNS.length || kidsShared.length ? [
         h('span', { class: 'lv-legend-item' }, h('span', { class: 'lv-swatch kidsw ok' }), 'Enfant couvert'),
         h('span', { class: 'lv-legend-item' }, h('span', { class: 'lv-swatch kidsw maybe' }), 'À confirmer'),
         h('span', { class: 'lv-legend-item' }, h('span', { class: 'lv-swatch kidsw gap' }), 'Sans solution'),
+        h('span', { class: 'lv-legend-item' }, h('span', { class: 'lv-swatch kidsw unknown' }), "Chez l'autre foyer, pas d'info"),
       ] : null);
   }
 
@@ -152,7 +153,14 @@ export async function conges(root) {
         for (const d of days) {
           const n = nights.find((x) => x.child_id === c.id && x.date === d);
           const p = n && userById(n.parent_id);
-          cells.push(h('div', { class: 'lv-cell custody' + dayCls(d), style: p ? { '--c': p.color } : null, title: `${c.name} — ${d.split('-').reverse().join('/')}${p ? ` : chez ${p.name}` : ''}` }));
+          const st = sharedStatus(c, d, n);
+          const sk = kidsShared.find((x) => x.id === c.id);
+          cells.push(h(st.cls && sk && sk.can_add ? 'button' : 'div', {
+            type: st.cls && sk && sk.can_add ? 'button' : null,
+            class: 'lv-cell custody' + (st.cls ? ` st-${st.cls}` : '') + dayCls(d), style: p ? { '--c': p.color } : null,
+            title: `${c.name} — ${d.split('-').reverse().join('/')}${p ? ` : chez ${p.name}` : ''}${st.text ? ` — ${st.text}` : ''}`,
+            onclick: st.cls && sk && sk.can_add ? () => (st.period && st.period.can_edit ? periodForm(st.period) : periodForm(null, { child_id: c.id, date: d })) : null,
+          }));
         }
       }
     }
@@ -227,6 +235,40 @@ export async function conges(root) {
   // Couverture d'un jour pour un enfant hors garde partagée. Pour un enfant de l'autre foyer (lecture seule),
   // on montre seulement les périodes qu'il a partagées, sans calculer qui le garde (ses congés masqués ne
   // doivent pas se deviner).
+  // Enfant en garde partagée, un jour sans école (vacances scolaires, jour férié) ou un week-end où le parent
+  // qui l'a travaille : est-il gardé ? Par le foyer du parent qui a sa nuit (ne travaille pas, ou congé), ou par
+  // une solution renseignée (centre de loisirs, grands-parents…). Pour les jours chez l'autre foyer, on ne
+  // connaît que ce qu'il rend visible : pas de rouge, seulement « pas d'information ».
+  const myHouse = () => new Set(people.filter((p) => p.relation === 'self' || p.relation === 'partner').map((p) => p.id));
+  const otherHouse = () => people.filter((p) => p.relation === 'other_parent' || p.relation === 'other_side').map((p) => p.id);
+  function sharedStatus(c, d, night) {
+    const dow = toDate(d).getDay();
+    const noSchool = isHoliday(d);
+    const parent = night && night.parent_id;
+    if (!noSchool) {
+      // Week-end : seulement si le parent qui a l'enfant travaille ce jour-là (sinon rien à signaler).
+      if (!(dow === 0 || dow === 6) || !parent || !isWorkDay(d, profileFor(parent), ferieSet)) return {};
+    }
+    if (!parent) return { cls: 'unknown', text: 'garde non renseignée' };
+    const mine = myHouse().has(parent);
+    const house = mine ? [...myHouse()] : [parent, ...otherHouse().filter((x) => x !== parent)];
+    const sure = []; const maybe = [];
+    const sk = kidsShared.find((x) => x.id === c.id);
+    const sols = sk ? sk.periods.filter((p) => p.kind === 'solution' && p.start_date <= d && p.end_date >= d) : [];
+    for (const sp of sols) (sp.certainty === 'confirmed' ? sure : maybe).push(sp.label || 'solution extérieure');
+    for (const pid of house) {
+      const name = userName(pid);
+      if (!isWorkDay(d, profileFor(pid), ferieSet)) { sure.push(`${name} (ne travaille pas)`); continue; }
+      const lv = leaves.find((l) => l.owner_id === pid && l.start_date <= d && l.end_date >= d && l.status !== 'refused');
+      if (lv) (lv.status === 'approved' ? sure : maybe).push(`${name} (congé ${STATUS_LABELS[lv.status].toLowerCase()})`);
+    }
+    const period = sols[0];
+    if (sure.length) return { cls: 'ok', text: `gardé : ${sure.join(', ')}`, period };
+    if (maybe.length) return { cls: 'maybe', text: `à confirmer : ${maybe.join(', ')}`, period };
+    if (!mine) return { cls: 'unknown', text: "chez l'autre foyer : pas d'information visible", period };
+    return { cls: 'gap', text: 'aucune solution de garde', period };
+  }
+
   function kidStatus(k, d) {
     const here = k.periods.filter((p) => p.start_date <= d && p.end_date >= d);
     const closure = here.filter((p) => p.kind === 'closure').sort((a, b) => (a.certainty === 'confirmed' ? -1 : 1))[0];
@@ -263,39 +305,44 @@ export async function conges(root) {
   }
   function kidDetail(k) { modal(k.name, h('ul', { class: 'lv-list' }, k.periods.map(periodLine))); }
   function drawKids() {
-    const editable = kidsNS.filter((k) => k.can_edit);
-    if (!kidsNS.length) { mount(kidsBox); kidsBox.hidden = true; return; }
+    const all = [...kidsShared, ...kidsNS];
+    const editable = all.filter((k) => k.can_add);
+    if (!all.length) { mount(kidsBox); kidsBox.hidden = true; return; }
     kidsBox.hidden = false;
-    mount(kidsBox, h('div', { class: 'row between center wrap gap' }, h('h2', null, 'Enfants hors garde partagée'),
+    mount(kidsBox, h('div', { class: 'row between center wrap gap' }, h('h2', null, 'Solutions de garde des enfants'),
       editable.length ? h('button', { class: 'btn small', onclick: () => periodForm(null) }, icon('plus', 14), 'Ajouter une période') : null),
-      h('p', { class: 'muted' }, "Renseignez les jours sans mode de garde (nounou en congé, crèche ou centre fermé…) et les solutions trouvées. Dans le calendrier : vert = couvert (un parent ne travaille pas ou a un congé validé, ou solution confirmée), orange = à confirmer, rouge = aucune solution."),
-      kidsNS.map((k) => h('div', { class: 'lv-group' },
-        h('div', { class: 'row between center wrap gap' }, h('h3', null, k.name, k.can_edit ? null : h('span', { class: 'muted lv-by' }, " (autre foyer, ce qu'il a partagé)")),
-          k.can_edit ? h('button', { class: 'btn small ghost', onclick: () => act(async () => {
+      h('p', { class: 'muted' }, "Enfant hors garde partagée : renseignez ses jours sans mode de garde (nounou en congé, crèche ou centre fermé…) et les solutions trouvées. Enfant en garde partagée : ses jours sans école (vacances, jours fériés) sont vérifiés d'après la garde, et vous pouvez ajouter des solutions (centre de loisirs, grands-parents…). Dans le calendrier : vert = gardé (quelqu'un du foyer ne travaille pas ou a un congé validé, ou solution confirmée), orange = à confirmer, rouge = aucune solution, gris = chez l'autre foyer, pas d'information visible."),
+      all.map((k) => h('div', { class: 'lv-group' },
+        h('div', { class: 'row between center wrap gap' }, h('h3', null, k.name, k.shared ? h('span', { class: 'muted lv-by' }, ' (garde partagée)') : k.can_edit ? null : h('span', { class: 'muted lv-by' }, " (autre foyer : ce qu'il partage et ce que vous saisissez)")),
+          k.can_edit && !k.shared ? h('button', { class: 'btn small ghost', onclick: () => act(async () => {
             if (!(await confirmBox(`Recopier les périodes sans mode de garde de ${year - 1} sur ${year}, en « probable » (mêmes jours de la semaine) ? Pratique pour le centre de loisirs, dont les dates ne sont connues qu'au dernier moment.`, 'Recopier'))) return;
             const r = await post('/leaves/child-periods/copy-year', { child_id: k.id, from_year: year - 1 });
             toast(`${r.copied} période(s) recopiée(s)`); load();
           }) }, `Recopier ${year - 1} en probable`) : null),
         k.periods.length ? h('ul', { class: 'lv-list' }, k.periods.map(periodLine)) : h('p', { class: 'muted' }, 'Rien de renseigné pour cette année.'))));
   }
-  function periodForm(p) {
+  function periodForm(p, preset = {}) {
     const editing = !!p;
-    const editable = kidsNS.filter((k) => k.can_edit);
+    const all = [...kidsShared, ...kidsNS];
+    const editable = all.filter((k) => k.can_add);
+    const presetKid = preset.child_id ? all.find((k) => k.id === preset.child_id) : null;
     const specs = [];
-    if (!editing && editable.length > 1) specs.push({ name: 'child_id', label: 'Enfant', type: 'select', value: editable[0].id, options: editable.map((k) => opt(k.id, k.name)) });
+    if (!editing && !presetKid && editable.length > 1) specs.push({ name: 'child_id', label: 'Enfant', type: 'select', value: editable[0].id, options: editable.map((k) => opt(k.id, `${k.name}${k.shared ? ' (garde partagée : solution seulement)' : ''}`)) });
+    const isShared = (p && (all.find((k) => k.id === p.child_id) || {}).shared) || (presetKid && presetKid.shared);
     specs.push(
-      { name: 'kind', label: 'Type', type: 'select', value: p ? p.kind : 'closure', options: [opt('closure', 'Sans mode de garde (nounou, crèche, centre fermé…)'), opt('solution', 'Solution trouvée (grands-parents, stage, camp…)')] },
+      { name: 'kind', label: 'Type', type: 'select', value: p ? p.kind : (isShared ? 'solution' : 'closure'),
+        options: isShared ? [opt('solution', 'Solution trouvée (centre de loisirs, grands-parents, stage…)')] : [opt('closure', 'Sans mode de garde (nounou, crèche, centre fermé…)'), opt('solution', 'Solution trouvée (grands-parents, stage, camp…)')] },
       { name: 'label', label: 'Précision (facultatif)', value: p ? p.label || '' : '', maxlength: 80, placeholder: 'Nounou en congé, centre fermé, chez mamie…' },
-      { name: 'start_date', label: 'Premier jour', type: 'date', value: p ? p.start_date : '', required: true },
-      { name: 'end_date', label: 'Dernier jour (inclus)', type: 'date', value: p ? p.end_date : '', required: true },
+      { name: 'start_date', label: 'Premier jour', type: 'date', value: p ? p.start_date : preset.date || '', required: true },
+      { name: 'end_date', label: 'Dernier jour (inclus)', type: 'date', value: p ? p.end_date : preset.date || '', required: true },
       { name: 'certainty', label: 'Certitude', type: 'select', value: p ? p.certainty : 'confirmed', options: [opt('confirmed', 'Confirmé'), opt('probable', 'Probable (à confirmer)')] },
       { name: 'impact', label: 'Impact sur la garde partagée ?', type: 'select', required: true, value: p ? p.impact : '',
         options: [opt('', '— À choisir —'), opt('shared', "Oui : l'autre foyer la voit, elle peut peser sur l'organisation"), opt('private', 'Non : reste dans mon foyer')],
         hint: "Votre foyer voit toujours tout. Ce choix ne concerne que l'autre foyer de la garde partagée." },
       { name: 'note', label: 'Note (facultatif)', type: 'textarea', value: p ? p.note || '' : '', maxlength: 300 },
     );
-    const kidName = p ? (kidsNS.find((k) => k.id === p.child_id) || {}).name : null;
-    formModal(editing ? `Période de ${kidName}` : 'Ajouter une période', specs, {
+    const kidName = p ? (all.find((k) => k.id === p.child_id) || {}).name : presetKid ? presetKid.name : null;
+    formModal(editing ? `Période de ${kidName}` : presetKid ? `Solution de garde pour ${presetKid.name}` : 'Ajouter une période', specs, {
       submit: editing ? 'Enregistrer' : 'Ajouter',
       extra: editing ? h('button', { class: 'btn danger', type: 'button', onclick: async () => {
         if (!(await confirmBox('Supprimer cette période ?'))) return;
@@ -305,7 +352,7 @@ export async function conges(root) {
         if (!v.impact) throw new Error('Indiquez si cette période a un impact sur la garde partagée.');
         const body = { kind: v.kind, label: v.label, start_date: v.start_date, end_date: v.end_date, certainty: v.certainty, impact: v.impact, note: v.note };
         if (editing) await put(`/leaves/child-periods/${p.id}`, body);
-        else await post('/leaves/child-periods', { ...body, child_id: Number(v.child_id || editable[0].id) });
+        else await post('/leaves/child-periods', { ...body, child_id: Number(v.child_id || (presetKid ? presetKid.id : editable[0].id)) });
         close(); toast(editing ? 'Période mise à jour' : 'Période ajoutée'); load();
       },
     });
