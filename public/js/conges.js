@@ -263,14 +263,14 @@ export async function conges(root) {
   }
   function kidDetail(k) { modal(k.name, h('ul', { class: 'lv-list' }, k.periods.map(periodLine))); }
   function drawKids() {
-    const editable = kidsNS.filter((k) => k.can_edit);
+    const editable = kidsNS.filter((k) => k.can_add);
     if (!kidsNS.length) { mount(kidsBox); kidsBox.hidden = true; return; }
     kidsBox.hidden = false;
     mount(kidsBox, h('div', { class: 'row between center wrap gap' }, h('h2', null, 'Enfants hors garde partagée'),
       editable.length ? h('button', { class: 'btn small', onclick: () => periodForm(null) }, icon('plus', 14), 'Ajouter une période') : null),
       h('p', { class: 'muted' }, "Renseignez les jours sans mode de garde (nounou en congé, crèche ou centre fermé…) et les solutions trouvées. Dans le calendrier : vert = couvert (un parent ne travaille pas ou a un congé validé, ou solution confirmée), orange = à confirmer, rouge = aucune solution."),
       kidsNS.map((k) => h('div', { class: 'lv-group' },
-        h('div', { class: 'row between center wrap gap' }, h('h3', null, k.name, k.can_edit ? null : h('span', { class: 'muted lv-by' }, " (autre foyer, ce qu'il a partagé)")),
+        h('div', { class: 'row between center wrap gap' }, h('h3', null, k.name, k.can_edit ? null : h('span', { class: 'muted lv-by' }, " (autre foyer : ce qu'il partage et ce que vous saisissez)")),
           k.can_edit ? h('button', { class: 'btn small ghost', onclick: () => act(async () => {
             if (!(await confirmBox(`Recopier les périodes sans mode de garde de ${year - 1} sur ${year}, en « probable » (mêmes jours de la semaine) ? Pratique pour le centre de loisirs, dont les dates ne sont connues qu'au dernier moment.`, 'Recopier'))) return;
             const r = await post('/leaves/child-periods/copy-year', { child_id: k.id, from_year: year - 1 });
@@ -280,7 +280,7 @@ export async function conges(root) {
   }
   function periodForm(p) {
     const editing = !!p;
-    const editable = kidsNS.filter((k) => k.can_edit);
+    const editable = kidsNS.filter((k) => k.can_add);
     const specs = [];
     if (!editing && editable.length > 1) specs.push({ name: 'child_id', label: 'Enfant', type: 'select', value: editable[0].id, options: editable.map((k) => opt(k.id, k.name)) });
     specs.push(

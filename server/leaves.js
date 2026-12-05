@@ -313,8 +313,9 @@ function mount(api, deps) {
 
   /* ───── Phase 2 : enfants hors garde partagée ───── */
   // Pour un enfant hors garde partagée, son « foyer » est celui de ses parents désignés. Ce foyer voit et
-  // modifie tout ; l'autre côté de la garde partagée ne voit que les périodes marquées « impact sur la garde
-  // partagée ». Un enfant sans parent désigné reste ouvert à tous (comportement habituel de Mosaïque).
+  // modifie tout. De l'autre côté de la garde partagée : un parent désigné voit l'enfant et peut renseigner des
+  // périodes (qu'il modifie ensuite) ; tous voient les périodes marquées « impact sur la garde partagée ».
+  // Un enfant sans parent désigné reste ouvert à tous (comportement habituel de Mosaïque).
   const childRow = (id) => db.prepare('SELECT id,name,color,parent_ids,shared_custody FROM children WHERE id=?').get(id);
   function childHome(c) {
     const pids = parseJ(c.parent_ids, []);
@@ -327,8 +328,15 @@ function mount(api, deps) {
     if (!pids.length) return 'edit';
     if (home.has(uid)) return 'edit';
     const side = new Set(); for (const p of pids) for (const x of otherSide(p)) side.add(x);
-    return side.has(uid) ? 'shared_only' : null;
+    if (!side.has(uid)) return null;
+    // Un parent désigné de l'autre côté (ex. l'utilisateur pour l'enfant de son ex) voit l'enfant et peut
+    // renseigner des périodes, comme il peut saisir les congés de l'autre parent ; son ou sa conjoint·e voit
+    // seulement ce qui a un impact sur la garde partagée.
+    return otherParentsOf(uid).length ? 'enter' : 'shared_only';
   }
+  // Une période est visible par son foyer, par qui l'a saisie, et par l'autre côté si elle a un impact.
+  const periodVisible = (uid, row, access) => access === 'edit' || row.impact === 'shared' || row.created_by === uid;
+  const periodEditable = (uid, row, access) => access === 'edit' || (access === 'enter' && row.created_by === uid);
   const PERIOD_KINDS = ['closure', 'solution'];
   const CERTAINTIES = ['probable', 'confirmed'];
   function readPeriod(b, cur) {
@@ -359,9 +367,9 @@ function mount(api, deps) {
     const title = what === 'deleted' ? `${c.name} : période retirée` : `${c.name} : ${what2}`;
     notify(targets, { kind: 'leave', title, body: period, link: '#/conges' }, actor.id, { only: hasAccess });
   }
-  const decodePeriod = (r, access) => ({
+  const decodePeriod = (r, access, uid) => ({
     id: r.id, child_id: r.child_id, kind: r.kind, label: r.label, start_date: r.start_date, end_date: r.end_date,
-    certainty: r.certainty, impact: r.impact, note: r.note, created_by: r.created_by, can_edit: access === 'edit',
+    certainty: r.certainty, impact: r.impact, note: r.note, created_by: r.created_by, can_edit: periodEditable(uid, r, access),
   });
 
   // Enfants hors garde partagée affichés dans la page, avec leurs périodes sur l'intervalle demandé.
@@ -373,30 +381,35 @@ function mount(api, deps) {
       const access = childAccess(req.user.id, c);
       if (!access) continue;
       let periods = db.prepare('SELECT * FROM leave_child_periods WHERE child_id=? AND start_date<=? AND end_date>=? ORDER BY start_date, id').all(c.id, to, from);
-      if (access === 'shared_only') periods = periods.filter((p) => p.impact === 'shared');
+      periods = periods.filter((p) => periodVisible(req.user.id, p, access));
       if (access === 'shared_only' && !periods.length) continue; // rien de partagé : l'enfant n'apparaît pas
-      out.push({ id: c.id, name: c.name, color: c.color, parent_ids: childHome(c).pids, can_edit: access === 'edit', periods: periods.map((p) => decodePeriod(p, access)) });
+      out.push({
+        id: c.id, name: c.name, color: c.color, parent_ids: childHome(c).pids,
+        can_edit: access === 'edit', can_add: access === 'edit' || access === 'enter',
+        periods: periods.map((p) => decodePeriod(p, access, req.user.id)),
+      });
     }
     res.json(out);
   });
 
   api.post('/leaves/child-periods', gate, (req, res) => {
     const { v, c } = readPeriod(req.body || {});
-    if (childAccess(req.user.id, c) !== 'edit') throw new HttpError(403, 'Seuls les parents de cet enfant et leur foyer peuvent renseigner sa garde.');
+    const acc = childAccess(req.user.id, c);
+    if (acc !== 'edit' && acc !== 'enter') throw new HttpError(403, 'Seuls les parents de cet enfant, leur foyer et l\'autre parent de la garde partagée peuvent renseigner sa garde.');
     const r = db.prepare(`INSERT INTO leave_child_periods(child_id,kind,label,start_date,end_date,certainty,impact,note,created_by)
       VALUES(?,?,?,?,?,?,?,?,?)`).run(v.child_id, v.kind, v.label, v.start_date, v.end_date, v.certainty, v.impact, v.note, req.user.id);
     const row = db.prepare('SELECT * FROM leave_child_periods WHERE id=?').get(r.lastInsertRowid);
     announcePeriod(req.user, row, c, 'created');
     refreshAll();
-    res.json(decodePeriod(row, 'edit'));
+    res.json(decodePeriod(row, acc, req.user.id));
   });
 
   api.put('/leaves/child-periods/:id', gate, (req, res) => {
     const row = db.prepare('SELECT * FROM leave_child_periods WHERE id=?').get(Number(req.params.id));
     const c = row && childRow(row.child_id);
     const access = c && childAccess(req.user.id, c);
-    if (!row || !access || (access === 'shared_only' && row.impact !== 'shared')) throw new HttpError(404, 'Période introuvable.');
-    if (access !== 'edit') throw new HttpError(403, 'Seuls les parents de cet enfant et leur foyer peuvent la modifier.');
+    if (!row || !access || !periodVisible(req.user.id, row, access)) throw new HttpError(404, 'Période introuvable.');
+    if (!periodEditable(req.user.id, row, access)) throw new HttpError(403, 'Seuls les parents de cet enfant, leur foyer et la personne qui l\'a saisie peuvent la modifier.');
     const b = { ...(req.body || {}) }; delete b.child_id;
     const { v } = readPeriod(b, row);
     db.prepare(`UPDATE leave_child_periods SET kind=?,label=?,start_date=?,end_date=?,certainty=?,impact=?,note=?,updated_at=datetime('now') WHERE id=?`)
@@ -405,15 +418,15 @@ function mount(api, deps) {
     if (after.impact === 'shared') announcePeriod(req.user, after, c, 'updated');
     else if (row.impact === 'shared') announcePeriod(req.user, row, c, 'deleted');
     refreshAll();
-    res.json(decodePeriod(after, 'edit'));
+    res.json(decodePeriod(after, access, req.user.id));
   });
 
   api.delete('/leaves/child-periods/:id', gate, (req, res) => {
     const row = db.prepare('SELECT * FROM leave_child_periods WHERE id=?').get(Number(req.params.id));
     const c = row && childRow(row.child_id);
     const access = c && childAccess(req.user.id, c);
-    if (!row || !access || (access === 'shared_only' && row.impact !== 'shared')) throw new HttpError(404, 'Période introuvable.');
-    if (access !== 'edit') throw new HttpError(403, 'Seuls les parents de cet enfant et leur foyer peuvent la supprimer.');
+    if (!row || !access || !periodVisible(req.user.id, row, access)) throw new HttpError(404, 'Période introuvable.');
+    if (!periodEditable(req.user.id, row, access)) throw new HttpError(403, 'Seuls les parents de cet enfant, leur foyer et la personne qui l\'a saisie peuvent la supprimer.');
     db.prepare('DELETE FROM leave_child_periods WHERE id=?').run(row.id);
     announcePeriod(req.user, row, c, 'deleted');
     refreshAll();

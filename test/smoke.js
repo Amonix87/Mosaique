@@ -2073,14 +2073,20 @@ async function main() {
     const carlaKid = (await carla.get(`/api/leaves/children${Y}`)).body.find((k) => k.id === nino);
     assert.ok(carlaKid.can_edit && carlaKid.periods.length === 2, 'le foyer d\'Alice voit et modifie tout');
     const bobKid = (await bob.get(`/api/leaves/children${Y}`)).body.find((k) => k.id === nino);
-    assert.ok(bobKid && !bobKid.can_edit, 'l\'autre foyer voit l\'enfant, en lecture');
+    assert.ok(bobKid && !bobKid.can_edit && bobKid.can_add, 'l\'autre parent voit l\'enfant : il peut ajouter des périodes, pas modifier celles du foyer');
     assert.deepStrictEqual(bobKid.periods.map((x) => x.id), [pShared.id], 'seulement la période qui a un impact sur la garde partagée');
     ok(await bob.put(`/api/leaves/child-periods/${pShared.id}`, { label: 'x' }), 403, 'l\'autre foyer ne modifie pas');
     ok(await bob.put(`/api/leaves/child-periods/${pPriv.id}`, { label: 'x' }), 404, 'et la période privée n\'existe pas pour lui');
-    ok(await bob.post('/api/leaves/child-periods', { child_id: nino, kind: 'solution', start_date: '2027-08-02', end_date: '2027-08-06', impact: 'shared' }), 403);
+    const pBob = (await bob.post('/api/leaves/child-periods', { child_id: nino, kind: 'closure', label: 'Centre fermé (vu par Bob)', start_date: '2027-10-25', end_date: '2027-10-29', impact: 'private' })).body;
+    assert.ok(pBob.can_edit, 'Bob modifie la période qu\'il a saisie');
+    assert.ok((await carla.get(`/api/leaves/children${Y}`)).body.find((k) => k.id === nino).periods.some((x) => x.id === pBob.id && x.can_edit), 'le foyer de l\'enfant la voit et peut la modifier');
+    assert.ok(!(await max.get(`/api/leaves/children${Y}`)).body.find((k) => k.id === nino).periods.some((x) => x.id === pBob.id), 'le conjoint de Bob (pas parent) ne voit que ce qui a un impact');
+    ok(await max.post('/api/leaves/child-periods', { child_id: nino, kind: 'closure', start_date: '2027-10-25', end_date: '2027-10-29', impact: 'shared' }), 403, 'il ne peut pas en saisir');
+    ok(await bob.del(`/api/leaves/child-periods/${pBob.id}`), 200);
     assert.ok((await max.get(`/api/leaves/children${Y}`)).body.find((k) => k.id === nino).periods.length === 1, 'le foyer de Bob voit aussi la période partagée');
     ok(await alice.put(`/api/leaves/child-periods/${pShared.id}`, { impact: 'private' }), 200, 'repassée en privé');
-    assert.ok(!(await bob.get(`/api/leaves/children${Y}`)).body.some((k) => k.id === nino), 'plus rien de partagé : l\'enfant n\'apparaît plus chez Bob');
+    assert.strictEqual((await bob.get(`/api/leaves/children${Y}`)).body.find((k) => k.id === nino).periods.length, 0, 'plus rien de partagé : Bob voit l\'enfant sans période');
+    assert.ok(!(await max.get(`/api/leaves/children${Y}`)).body.some((k) => k.id === nino), 'et le conjoint de Bob ne le voit plus');
     // Tendance : recopier l'année précédente en « probable ».
     ok(await alice.post('/api/leaves/child-periods', { child_id: nino, kind: 'closure', label: 'Centre fermé', start_date: '2026-08-10', end_date: '2026-08-14', impact: 'private' }));
     assert.strictEqual((await alice.post('/api/leaves/child-periods/copy-year', { child_id: nino, from_year: 2026 })).body.copied, 1);
