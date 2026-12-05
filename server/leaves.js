@@ -345,8 +345,10 @@ function mount(api, deps) {
     v.child_id = Number(v.child_id);
     const c = childRow(v.child_id);
     if (!c) throw bad('Enfant introuvable.');
-    if (c.shared_custody) throw bad('Cet enfant est en garde partagée : ses nuits se gèrent dans Garde.');
     if (!PERIOD_KINDS.includes(v.kind)) throw bad('Type inconnu.');
+    // Enfant en garde partagée : ses nuits se gèrent dans Garde ; on ne renseigne ici que des solutions
+    // (centre de loisirs, grands-parents…) pour les jours sans école.
+    if (c.shared_custody && v.kind !== 'solution') throw bad('Pour un enfant en garde partagée, seules les solutions de garde se renseignent ici (ses nuits se gèrent dans Garde).');
     if (!validDate(v.start_date) || !validDate(v.end_date)) throw bad('Dates invalides.');
     if (v.end_date < v.start_date) throw bad('La date de fin doit être après la date de début.');
     if (parseD(v.end_date) - parseD(v.start_date) > 366 * 86400000) throw bad('Période trop longue (un an maximum).');
@@ -377,14 +379,14 @@ function mount(api, deps) {
     const { from, to } = req.query;
     if (!validDate(from) || !validDate(to) || to < from) throw bad('Période invalide.');
     const out = [];
-    for (const c of db.prepare('SELECT id,name,color,parent_ids,shared_custody FROM children WHERE shared_custody=0 ORDER BY id').all()) {
+    for (const c of db.prepare('SELECT id,name,color,parent_ids,shared_custody FROM children ORDER BY id').all()) {
       const access = childAccess(req.user.id, c);
       if (!access) continue;
       let periods = db.prepare('SELECT * FROM leave_child_periods WHERE child_id=? AND start_date<=? AND end_date>=? ORDER BY start_date, id').all(c.id, to, from);
       periods = periods.filter((p) => periodVisible(req.user.id, p, access));
       if (access === 'shared_only' && !periods.length) continue; // rien de partagé : l'enfant n'apparaît pas
       out.push({
-        id: c.id, name: c.name, color: c.color, parent_ids: childHome(c).pids,
+        id: c.id, name: c.name, color: c.color, parent_ids: childHome(c).pids, shared: !!c.shared_custody,
         can_edit: access === 'edit', can_add: access === 'edit' || access === 'enter',
         periods: periods.map((p) => decodePeriod(p, access, req.user.id)),
       });

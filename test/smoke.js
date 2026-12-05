@@ -2068,6 +2068,10 @@ async function main() {
     const Y = '?from=2027-01-01&to=2027-12-31';
     ok(await alice.post('/api/leaves/child-periods', { child_id: nino, kind: 'closure', start_date: '2027-07-05', end_date: '2027-07-09' }), 400, 'l\'impact sur la garde partagée doit être choisi');
     ok(await alice.post('/api/leaves/child-periods', { child_id: kidL, kind: 'closure', start_date: '2027-07-05', end_date: '2027-07-09', impact: 'private' }), 400, 'pas pour un enfant en garde partagée');
+    const solL = (await alice.post('/api/leaves/child-periods', { child_id: kidL, kind: 'solution', label: 'Centre de loisirs', start_date: '2027-07-12', end_date: '2027-07-16', impact: 'shared' })).body;
+    const lInBob = (await bob.get('/api/leaves/children?from=2027-01-01&to=2027-12-31')).body.find((k) => k.id === kidL);
+    assert.ok(lInBob.shared && lInBob.can_edit && lInBob.periods.some((x) => x.id === solL.id), 'enfant en garde partagée : solutions visibles et modifiables par les deux foyers');
+    ok(await alice.del(`/api/leaves/child-periods/${solL.id}`), 200);
     const pPriv = (await alice.post('/api/leaves/child-periods', { child_id: nino, kind: 'closure', label: 'Nounou en congé', start_date: '2027-07-05', end_date: '2027-07-09', impact: 'private' })).body;
     const pShared = (await alice.post('/api/leaves/child-periods', { child_id: nino, kind: 'closure', label: 'Crèche fermée', start_date: '2027-08-02', end_date: '2027-08-06', impact: 'shared' })).body;
     const carlaKid = (await carla.get(`/api/leaves/children${Y}`)).body.find((k) => k.id === nino);
