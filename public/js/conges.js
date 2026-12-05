@@ -268,12 +268,31 @@ export async function conges(root) {
 
 /* ───── Réglages (administration) ───── */
 let adminCfg; // chargé à la demande
+let adminLinks = null; // liens de foyer en cours de modification (envoyés avec « Enregistrer »)
 
 export function leavesAdminSection({ redraw, refresh }) {
   if (adminCfg === undefined) { adminCfg = 'loading'; get('/settings/leaves').then((c) => { adminCfg = c; redraw(); }).catch(() => { adminCfg = undefined; }); }
   const title = h('h2', null, 'Congés (bêta)');
   if (adminCfg === 'loading' || adminCfg === undefined) return h('section', { class: 'card' }, title, h('p', { class: 'muted' }, 'Chargement…'));
   const c = adminCfg;
+  if (!adminLinks) adminLinks = c.links.map((l) => [...l]);
+  const nameOf = (id) => userName(id);
+  const linksBox = h('div', { class: 'stack' });
+  const drawLinks = () => {
+    const pickA = h('select', { 'aria-label': 'Première personne' }, state.users.map((u) => h('option', { value: u.id }, u.name)));
+    const pickB = h('select', { 'aria-label': 'Seconde personne' }, state.users.map((u, i) => h('option', { value: u.id, selected: i === 1 }, u.name)));
+    mount(linksBox,
+      adminLinks.length ? h('ul', { class: 'lv-list' }, adminLinks.map(([a, b], i) => h('li', { class: 'lv-row' },
+        h('span', { class: 'lv-row-main' }, `${nameOf(a)} et ${nameOf(b)}`),
+        h('button', { class: 'icon-btn', type: 'button', 'aria-label': 'Retirer ce lien', onclick: () => { adminLinks.splice(i, 1); drawLinks(); } }, icon('x', 16))))) : null,
+      h('div', { class: 'row gap wrap lv-link-row' }, pickA, h('span', null, 'vit avec'), pickB,
+        h('button', { class: 'btn small', type: 'button', onclick: () => {
+          const a = Number(pickA.value); const b = Number(pickB.value);
+          if (a === b) { toast('Choisissez deux personnes différentes', true); return; }
+          adminLinks.push([a, b]); drawLinks();
+        } }, icon('plus', 14), 'Ajouter')));
+  };
+  drawLinks();
   return h('section', { class: 'card' }, title,
     h('p', { class: 'muted' }, "Congés des parents et co-parents avec statut (souhaité, demandé, validé), congés imposés, visibilité choisie congé par congé, et calendrier des vacances. En bêta, seules les personnes cochées voient la page et reçoivent ses notifications : vous pouvez tester sans que le reste de la famille ne voie vos essais."),
     h('form', { class: 'stack', onsubmit: (e) => { e.preventDefault(); act(async () => {
@@ -282,7 +301,9 @@ export function leavesAdminSection({ redraw, refresh }) {
         mode: f.leaves_mode.value,
         notify: f.leaves_notify.checked,
         testers: [...e.target.querySelectorAll('input[name=leaves_tester]:checked')].map((x) => Number(x.value)),
+        links: adminLinks,
       });
+      adminLinks = null;
       toast('Réglages des congés enregistrés');
       await refresh();
       window.dispatchEvent(new Event('mq:nav'));
@@ -297,6 +318,12 @@ export function leavesAdminSection({ redraw, refresh }) {
           h('input', { type: 'checkbox', name: 'leaves_tester', value: u.id, checked: c.testers.includes(u.id) }), h('span', null, u.name))))),
       h('label', { class: 'check-field' }, h('input', { type: 'checkbox', name: 'leaves_notify', checked: c.notify }),
         h('span', null, 'Envoyer les notifications des congés (en bêta : aux testeurs seulement)')),
+      h('div', { class: 'field' }, h('span', { class: 'field-label' }, 'Foyers'),
+        h('p', { class: 'hint' }, c.households.length
+          ? `Reconnus actuellement : ${c.households.map((hh) => hh.map(nameOf).join(' + ')).join(' ; ')}.`
+          : 'Aucun foyer reconnu pour l\'instant.'),
+        h('p', { class: 'hint' }, "Mosaïque reconnaît un foyer grâce au réglage « conjoint·e » de Mon compte, ou à un lecteur de l'enfant qui partage avec un parent un cercle sans l'autre parent. Si ce n'est pas le cas, déclarez ici qui vit avec qui : ce lien ne sert qu'aux congés (il ne change pas les notifications)."),
+        linksBox),
       h('p', { class: 'hint' }, `${c.count} congé(s) enregistré(s). Les données restent en place quand vous changez d'état : passer à « Activée pour tout le monde » garde tout ce qui a été saisi pendant la bêta.`),
       h('div', { class: 'row end' }, h('button', { class: 'btn primary', type: 'submit' }, 'Enregistrer'))));
 }

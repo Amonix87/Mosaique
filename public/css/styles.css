@@ -528,3 +528,5 @@ dialog.viewer::backdrop { background: rgba(0, 0, 0, .6); }
 .lv-cell.off:not(.leave) { background-image: repeating-linear-gradient(135deg, color-mix(in srgb, var(--ink-soft) 22%, transparent) 0 2px, transparent 2px 5px); }
 .lv-swatch.off { background: repeating-linear-gradient(135deg, color-mix(in srgb, var(--ink-soft) 35%, transparent) 0 2px, transparent 2px 5px); box-shadow: inset 0 0 0 1px var(--line); }
 .lv-head.ferie small { color: var(--accent); font-weight: 700; }
+.field .lv-link-row select { width: auto; flex: 1 1 8rem; }
+.field .hint { margin: 0; font-weight: 400; }

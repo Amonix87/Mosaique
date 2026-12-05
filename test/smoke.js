@@ -2064,6 +2064,18 @@ async function main() {
     ok(await max.put(`/api/leaves/profile/${M}`, { work_days: [1, 2, 3] }), 200, 'mais il règle les siens');
     ok(await bob.put(`/api/leaves/profile/${B}`, { work_days: [7] }), 400, 'jour invalide refusé');
     ok(await alice.put(`/api/children/${kidL}`, { viewer_ids: [] }), 200);
+    assert.ok(!(await bob.get('/api/leaves/people')).body.some((p) => p.id === M && p.relation === 'partner'), 'plus lecteur : plus rattaché');
+    // Foyer déclaré par l'administrateur (ne sert qu'aux congés).
+    ok(await bob.put('/api/settings/leaves', { links: [[B, M]] }), 403, 'réservé aux administrateurs');
+    const withLinkRes = await alice.put('/api/settings/leaves', { links: [[B, M]] });
+    ok(withLinkRes, 200, 'lien Bob + Max');
+    const withLink = withLinkRes.body;
+    assert.ok(withLink.households.some((hh) => hh.includes(B) && hh.includes(M)), 'foyer Bob + Max reconnu');
+    assert.strictEqual((await bob.get('/api/leaves/people')).body.find((p) => p.id === M).relation, 'partner');
+    assert.strictEqual((await bob.get('/api/me')).body.user.partner_id, null, 'le lien « conjoint·e » (notifications) n\'est pas touché');
+    ok(await alice.put('/api/settings/leaves', { links: [[A, B]] }), 400, 'jamais les deux parents d\'un enfant dans le même foyer');
+    assert.deepStrictEqual((await alice.get('/api/settings/leaves')).body.links, [[B, M]], 'refusé : rien n\'a changé');
+    ok(await alice.put('/api/settings/leaves', { links: [] }), 200);
     // Effacer ses données de test.
     const cleared = (await alice.post('/api/leaves/clear-mine')).body;
     assert.strictEqual(cleared.deleted, 4, 'les 4 congés saisis par Alice sont supprimés');

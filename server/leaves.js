@@ -57,6 +57,7 @@ function mount(api, deps) {
   /* ───── Réglages de la fonctionnalité ───── */
   const mode = () => { const m = getSetting('leaves_mode', 'off'); return MODES.includes(m) ? m : 'off'; };
   const testers = () => { const t = parseJ(getSetting('leaves_testers', '[]'), []); return Array.isArray(t) ? t.map(Number).filter(Number.isInteger) : []; };
+  const links = () => { const l = parseJ(getSetting('leaves_links', '[]'), []); return Array.isArray(l) ? l.filter((x) => Array.isArray(x) && x.length === 2 && x.every(Number.isInteger)) : []; };
   const notifyEnabled = () => getSetting('leaves_notify', 'false') === 'true';
   const hasAccess = (userId) => mode() === 'all' || (mode() === 'beta' && testers().includes(userId));
 
@@ -75,6 +76,9 @@ function mount(api, deps) {
     const adj = new Map();
     const link = (a, b) => { if (a === b) return; (adj.get(a) || adj.set(a, new Set()).get(a)).add(b); (adj.get(b) || adj.set(b, new Set()).get(b)).add(a); };
     for (const u of db.prepare('SELECT id, partner_id FROM users WHERE partner_id IS NOT NULL').all()) link(u.id, u.partner_id);
+    // Liens déclarés par un administrateur (Réglages > Congés : « Foyers »), utiles quand personne n'a
+    // renseigné son ou sa conjoint·e : ils ne servent qu'aux congés, rien d'autre (pas aux notifications).
+    for (const [a, b] of links()) link(a, b);
     const circles = new Map();
     for (const m of db.prepare('SELECT circle_id, user_id FROM circle_members').all()) (circles.get(m.circle_id) || circles.set(m.circle_id, new Set()).get(m.circle_id)).add(m.user_id);
     const sharedKids = db.prepare('SELECT parent_ids, viewer_ids FROM children WHERE shared_custody=1').all()
@@ -290,9 +294,20 @@ function mount(api, deps) {
   });
 
   // Administration : état de la fonctionnalité, testeurs, notifications.
-  api.get('/settings/leaves', requireAdmin, (req, res) => {
-    res.json({ mode: mode(), testers: testers(), notify: notifyEnabled(), count: db.prepare('SELECT COUNT(*) n FROM leave_entries').get().n });
-  });
+  // Foyers reconnus (groupes de plus d'une personne), pour que l'administrateur vérifie le résultat.
+  function households() {
+    graphCache = { adj: null, sharedKids: null };
+    const users = db.prepare('SELECT id FROM users ORDER BY name').all().map((u) => u.id);
+    const done = new Set(); const out = [];
+    for (const u of users) {
+      if (done.has(u)) continue;
+      const hh = [...household(u)]; hh.forEach((x) => done.add(x));
+      if (hh.length > 1) out.push(hh);
+    }
+    return out;
+  }
+  const adminState = () => ({ mode: mode(), testers: testers(), notify: notifyEnabled(), links: links(), households: households(), count: db.prepare('SELECT COUNT(*) n FROM leave_entries').get().n });
+  api.get('/settings/leaves', requireAdmin, (req, res) => res.json(adminState()));
   api.put('/settings/leaves', requireAdmin, (req, res) => {
     const b = req.body || {};
     if (b.mode !== undefined) {
@@ -305,8 +320,31 @@ function mount(api, deps) {
       setSetting('leaves_testers', JSON.stringify(ids));
     }
     if (b.notify !== undefined) setSetting('leaves_notify', b.notify ? 'true' : 'false');
+    if (b.links !== undefined) {
+      if (!Array.isArray(b.links)) throw bad('Liste de foyers invalide.');
+      const exists = (id) => !!db.prepare('SELECT 1 FROM users WHERE id=?').get(id);
+      const clean = [];
+      for (const l of b.links) {
+        const [x, y] = Array.isArray(l) ? l.map(Number) : [];
+        if (!Number.isInteger(x) || !Number.isInteger(y) || x === y || !exists(x) || !exists(y)) throw bad('Lien de foyer invalide.');
+        if (!clean.some(([p, q]) => (p === x && q === y) || (p === y && q === x))) clean.push([x, y]);
+      }
+      // Refus si un lien place les deux parents d'un même enfant en garde partagée dans le même foyer (on ne
+      // compte que les rapprochements dus aux liens déclarés ici, pas ceux qui existeraient déjà sans eux).
+      const before = getSetting('leaves_links', '[]');
+      const clashes = () => {
+        graphCache = { adj: null, sharedKids: null };
+        const { sharedKids } = graph();
+        return new Set(sharedKids.flatMap((k) => k.parents.flatMap((p) => k.parents.filter((o) => o > p && household(p).has(o)).map((o) => `${p}-${o}`))));
+      };
+      setSetting('leaves_links', '[]');
+      const base = clashes();
+      setSetting('leaves_links', JSON.stringify(clean));
+      const added = [...clashes()].filter((x) => !base.has(x));
+      if (added.length) { setSetting('leaves_links', before); graphCache = { adj: null, sharedKids: null }; throw bad('Ce lien mettrait les deux parents d\'un même enfant dans le même foyer.'); }
+    }
     refreshAll();
-    res.json({ mode: mode(), testers: testers(), notify: notifyEnabled(), count: db.prepare('SELECT COUNT(*) n FROM leave_entries').get().n });
+    res.json(adminState());
   });
 
   return {
