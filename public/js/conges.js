@@ -2,11 +2,14 @@
 // et saisie des congés avec statut, type, congé imposé et visibilité. Voir server/leaves.js pour les règles
 // de visibilité et le cloisonnement de la bêta.
 import { h, icon, state, get, post, put, del, act, toast, formModal, confirmBox, opt, onRefresh, pageHead, emptyState, today, ymd, addDays, toDate, fmtDayY, fmtMonth, userById, userName, mount, append, modal } from './core.js';
+import { publicHolidaysBetween, isWorkDay, workDaysIn } from './feries.js';
 
 export const STATUS_LABELS = { wish: 'Souhaité', requested: 'Demandé', approved: 'Validé', refused: 'Refusé' };
 export const KIND_LABELS = { cp: 'CP', rtt: 'RTT', other: 'Autre' };
 const STATUS_RANK = { approved: 3, requested: 2, wish: 1, refused: 0 };
 const DOW = ['D', 'L', 'M', 'M', 'J', 'V', 'S'];
+const DOW_LONG = ['Dimanche', 'Lundi', 'Mardi', 'Mercredi', 'Jeudi', 'Vendredi', 'Samedi'];
+const DEFAULT_PROFILE = { work_days: [1, 2, 3, 4, 5], works_public_holidays: false };
 
 let year = null;
 let view = null; // 'holidays' (vacances scolaires seulement) | 'year'
@@ -19,14 +22,15 @@ const periodLabel = (a, b) => (a === b ? fmtDayY(a) : `du ${fmtDayY(a)} au ${fmt
 export async function conges(root) {
   if (year === null) { const now = new Date(); year = now.getMonth() === 11 ? now.getFullYear() + 1 : now.getFullYear(); }
   if (view === null) view = isNarrow() ? 'holidays' : 'year';
-  let leaves = []; let nights = []; let holidays = []; let people = [];
+  let leaves = []; let nights = []; let holidays = []; let people = []; let feries = []; let ferieSet = new Set();
 
   const betaBox = h('div');
   const controls = h('div', { class: 'stack' });
   const calBox = h('div', { class: 'stack big' });
   const listBox = h('section', { class: 'card' });
+  const workBox = h('section', { class: 'card' });
   append(root, pageHead('Congés', h('button', { class: 'btn primary', onclick: () => leaveForm(null) }, icon('plus', 16), 'Ajouter un congé')),
-    betaBox, controls, calBox, listBox);
+    betaBox, controls, calBox, listBox, workBox);
 
   const zones = () => { const z = [...new Set(state.children.map((c) => c.zone).filter(Boolean))].sort(); return z.length ? z : ['B']; };
   const gardeKids = () => state.children.filter((c) => c.shared_custody);
@@ -37,7 +41,7 @@ export async function conges(root) {
     // Les vacances de Noël débordent sur l'année voisine : on charge aussi quelques jours avant et après.
     const from = addDays(`${year}-01-01`, -20); const to = addDays(`${year}-12-31`, 12);
     const [l, n, p, ...hol] = await Promise.all([
-      get(`/leaves?from=${from}&to=${to}`), get(`/custody?from=${from}&to=${to}`), people.length ? people : get('/leaves/people'),
+      get(`/leaves?from=${from}&to=${to}`), get(`/custody?from=${from}&to=${to}`), get('/leaves/people'),
       ...zones().map((z) => get(`/holidays?zone=${z}`)),
     ]);
     if (my !== seq) return;
@@ -53,6 +57,8 @@ export async function conges(root) {
       }
     }
     holidays = [...seen.values()].sort((a, b) => a.start.localeCompare(b.start));
+    feries = publicHolidaysBetween(from, to);
+    ferieSet = new Set(feries.map((f) => f.date));
     draw();
   }
 
@@ -89,19 +95,36 @@ export async function conges(root) {
       legend());
 
     const blocks = view === 'holidays'
-      ? holidays.map((p) => ({ title: `${p.name}${zones().length > 1 ? ` (zone ${p.zones.join(', ')})` : ''}`, sub: periodLabel(p.start, lastDay(p)), from: p.start, to: lastDay(p) }))
-      : Array.from({ length: 12 }, (_, m) => ({ title: fmtMonth(year, m), from: ymd(new Date(year, m, 1)), to: ymd(new Date(year, m + 1, 0)) }));
+      ? [...holidays.map((p) => ({ title: `${p.name}${zones().length > 1 ? ` (zone ${p.zones.join(', ')})` : ''}`, sub: periodLabel(p.start, lastDay(p)), from: p.start, to: lastDay(p) })), ...ferieBlocks()]
+        .sort((a, b) => a.from.localeCompare(b.from))
+      : Array.from({ length: 12 }, (_, m) => ({ title: fmtMonth(year, m).replace(/^./, (c) => c.toUpperCase()), from: ymd(new Date(year, m, 1)), to: ymd(new Date(year, m + 1, 0)) }));
     mount(calBox, blocks.length ? blocks.map(block) : emptyState(`Aucune période de vacances scolaires connue pour ${year}.`));
     drawList();
+    drawWork();
   }
 
   function legend() {
     const sw = (cls, label) => h('span', { class: 'lv-legend-item' }, h('span', { class: `lv-swatch ${cls}`, style: { '--c': state.me.user.color } }), label);
     return h('div', { class: 'lv-legend' }, sw('approved', 'Validé'), sw('requested', 'Demandé'), sw('wish', 'Souhaité'),
-      sw('approved imposed', 'Imposé'), h('span', { class: 'lv-legend-item' }, h('span', { class: 'lv-swatch hol' }), 'Vacances scolaires'));
+      sw('approved imposed', 'Imposé'), h('span', { class: 'lv-legend-item' }, h('span', { class: 'lv-swatch hol' }), 'Vacances scolaires et jours fériés'),
+      h('span', { class: 'lv-legend-item' }, h('span', { class: 'lv-swatch off' }), 'Non travaillé'));
   }
 
-  function isHoliday(d) { return holidays.some((p) => d >= p.start && d < p.end); }
+  const isSchoolHoliday = (d) => holidays.some((p) => d >= p.start && d < p.end);
+  // Pas d'école les jours fériés : ils s'affichent comme des vacances scolaires.
+  const isHoliday = (d) => ferieSet.has(d) || isSchoolHoliday(d);
+  const ferieName = (d) => (feries.find((f) => f.date === d) || {}).name;
+  // Vue « vacances scolaires » : chaque jour férié hors vacances apparaît avec sa semaine (pour voir les ponts).
+  function ferieBlocks() {
+    const weeks = new Map();
+    for (const f of feries) {
+      if (isSchoolHoliday(f.date) || f.date < `${year}-01-01` || f.date > `${year}-12-31`) continue;
+      const monday = addDays(f.date, -((toDate(f.date).getDay() + 6) % 7));
+      (weeks.get(monday) || weeks.set(monday, []).get(monday)).push(f);
+    }
+    return [...weeks.entries()].map(([monday, fs]) => ({ title: fs.map((f) => f.name).join(' et '), sub: fs.map((f) => fmtDayY(f.date)).join(', '), from: addDays(monday, -2), to: addDays(monday, 6) }));
+  }
+  const profileFor = (uid) => (people.find((p) => p.id === uid) || {}).profile || DEFAULT_PROFILE;
 
   function block(b) {
     const days = [];
@@ -114,7 +137,7 @@ export async function conges(root) {
     const cells = [];
     // En-tête : jour de la semaine et numéro du jour.
     cells.push(h('div', { class: 'lv-label lv-head' }));
-    for (const d of days) cells.push(h('div', { class: 'lv-head' + dayCls(d) }, h('small', null, DOW[toDate(d).getDay()]), h('span', null, Number(d.slice(8)))));
+    for (const d of days) cells.push(h('div', { class: 'lv-head' + dayCls(d) + (ferieSet.has(d) ? ' ferie' : ''), title: ferieName(d) || null }, h('small', null, ferieSet.has(d) ? 'F' : DOW[toDate(d).getDay()]), h('span', null, Number(d.slice(8)))));
     // Garde des enfants partagés : couleur du parent qui a l'enfant cette nuit-là.
     if (showCustody) {
       for (const c of gardeKids()) {
@@ -130,14 +153,16 @@ export async function conges(root) {
     for (const u of adults()) {
       cells.push(h('div', { class: 'lv-label', title: u.name }, h('span', { class: 'dot', style: { background: u.color } }), h('span', null, u.name)));
       const mine = leaves.filter((l) => l.owner_id === u.id && l.status !== 'refused');
+      const prof = profileFor(u.id);
+      const off = (d) => (isWorkDay(d, prof, ferieSet) ? '' : ' off');
       for (const d of days) {
         const here = mine.filter((l) => l.start_date <= d && l.end_date >= d).sort((a, b) => STATUS_RANK[b.status] - STATUS_RANK[a.status] || b.imposed - a.imposed);
         const l = here[0];
-        if (!l) { cells.push(h('div', { class: 'lv-cell' + dayCls(d) })); continue; }
+        if (!l) { cells.push(h('div', { class: 'lv-cell' + dayCls(d) + off(d), title: off(d) ? `${u.name} ne travaille pas ce jour-là` : null })); continue; }
         const prevSame = d > b.from && l.start_date < d; const nextSame = d < b.to && l.end_date > d;
         cells.push(h('button', {
           type: 'button',
-          class: `lv-cell leave ${l.status}${l.imposed ? ' imposed' : ''}${prevSame ? '' : ' first'}${nextSame ? '' : ' last'}${dayCls(d)}`,
+          class: `lv-cell leave ${l.status}${l.imposed ? ' imposed' : ''}${prevSame ? '' : ' first'}${nextSame ? '' : ' last'}${dayCls(d)}${off(d)}`,
           style: { '--c': u.color },
           title: `${u.name} — ${STATUS_LABELS[l.status]}${l.imposed ? ' (imposé)' : ''} ${periodLabel(l.start_date, l.end_date)}`,
           onclick: () => (l.can_edit ? leaveForm(l) : leaveDetail(l)),
@@ -155,6 +180,7 @@ export async function conges(root) {
       h('span', { class: 'lv-swatch ' + l.status + (l.imposed ? ' imposed' : ''), style: { '--c': owner ? owner.color : '#9AA1B2' } }),
       h('div', { class: 'lv-row-main' },
         h('strong', null, periodLabel(l.start_date, l.end_date)),
+        h('span', { class: 'muted lv-by' }, (() => { const n = workDaysIn(l.start_date, l.end_date, profileFor(l.owner_id)); return `${n} jour${n > 1 ? 's' : ''} travaillé${n > 1 ? 's' : ''} posé${n > 1 ? 's' : ''}`; })()),
         h('div', { class: 'row gap wrap' },
           h('span', { class: 'tag' }, STATUS_LABELS[l.status]), h('span', { class: 'tag' }, KIND_LABELS[l.kind]),
           l.imposed ? h('span', { class: 'tag' }, icon('lock', 12), ' Imposé') : null,
@@ -171,14 +197,42 @@ export async function conges(root) {
         : emptyState("Aucun congé saisi pour cette année.", h('button', { class: 'btn small', onclick: () => leaveForm(null) }, icon('plus', 14), 'Ajouter un congé')));
   }
 
+  // Jours travaillés de chacun : servent à griser les jours non travaillés et à compter les jours posés.
+  const profileText = (p) => {
+    const days = [1, 2, 3, 4, 5, 6, 0].filter((d) => p.work_days.includes(d));
+    const contiguous = days.length > 1 && days.every((d, i) => i === 0 || [1, 2, 3, 4, 5, 6, 0].indexOf(d) === [1, 2, 3, 4, 5, 6, 0].indexOf(days[i - 1]) + 1);
+    const span = !days.length ? 'aucun jour' : contiguous ? `du ${DOW_LONG[days[0]].toLowerCase()} au ${DOW_LONG[days[days.length - 1]].toLowerCase()}` : days.map((d) => DOW_LONG[d].toLowerCase()).join(', ');
+    return `Travaille ${span}, ${p.works_public_holidays ? 'y compris' : 'sauf'} les jours fériés`;
+  };
+  function drawWork() {
+    mount(workBox, h('h2', null, 'Jours travaillés'),
+      h('p', { class: 'muted' }, 'Les jours non travaillés de chacun sont grisés dans le calendrier, et seuls les jours travaillés comptent dans les jours de congé posés.'),
+      h('ul', { class: 'lv-list' }, people.map((p) => h('li', { class: 'lv-row' },
+        h('span', { class: 'dot big', style: { background: p.color } }),
+        h('div', { class: 'lv-row-main' }, h('strong', null, p.name), h('span', { class: 'muted' }, profileText(p.profile))),
+        p.can_enter ? h('button', { class: 'icon-btn', 'aria-label': `Régler les jours travaillés de ${p.name}`, onclick: () => profileForm(p) }, icon('edit', 18)) : null))));
+  }
+  function profileForm(p) {
+    formModal(`Jours travaillés de ${p.name}`, [
+      { name: 'work_days', label: 'Jours travaillés', type: 'checkboxes', value: p.profile.work_days, options: [1, 2, 3, 4, 5, 6, 0].map((d) => opt(d, DOW_LONG[d])) },
+      { name: 'works_public_holidays', label: 'Travaille aussi les jours fériés', type: 'checkbox', value: p.profile.works_public_holidays },
+    ], {
+      onSubmit: async (v, close) => {
+        await put(`/leaves/profile/${p.id}`, { work_days: v.work_days.map(Number), works_public_holidays: v.works_public_holidays });
+        close(); toast('Jours travaillés enregistrés'); load();
+      },
+    });
+  }
+
   function leaveDetail(l) {
     modal(`Congé de ${userName(l.owner_id)}`, h('ul', { class: 'lv-list' }, leaveLine(l)));
   }
 
   function leaveForm(l) {
     const editing = !!l;
-    const who = people.length ? people : [{ id: state.me.user.id, name: state.me.user.name, relation: 'self' }];
-    const relLabel = { self: 'moi', partner: 'conjoint·e', other_parent: 'autre parent' };
+    const enterable = people.filter((p) => p.can_enter);
+    const who = enterable.length ? enterable : [{ id: state.me.user.id, name: state.me.user.name, relation: 'self' }];
+    const relLabel = { self: 'moi', partner: 'mon foyer', other_parent: 'autre parent', other_side: "foyer de l'autre parent" };
     const specs = [];
     if (!editing && who.length > 1) specs.push({ name: 'owner_id', label: 'Congé de', type: 'select', value: state.me.user.id, options: who.map((p) => opt(p.id, `${p.name} (${relLabel[p.relation]})`)) });
     specs.push(
@@ -214,12 +268,31 @@ export async function conges(root) {
 
 /* ───── Réglages (administration) ───── */
 let adminCfg; // chargé à la demande
+let adminLinks = null; // liens de foyer en cours de modification (envoyés avec « Enregistrer »)
 
 export function leavesAdminSection({ redraw, refresh }) {
   if (adminCfg === undefined) { adminCfg = 'loading'; get('/settings/leaves').then((c) => { adminCfg = c; redraw(); }).catch(() => { adminCfg = undefined; }); }
   const title = h('h2', null, 'Congés (bêta)');
   if (adminCfg === 'loading' || adminCfg === undefined) return h('section', { class: 'card' }, title, h('p', { class: 'muted' }, 'Chargement…'));
   const c = adminCfg;
+  if (!adminLinks) adminLinks = c.links.map((l) => [...l]);
+  const nameOf = (id) => userName(id);
+  const linksBox = h('div', { class: 'stack' });
+  const drawLinks = () => {
+    const pickA = h('select', { 'aria-label': 'Première personne' }, state.users.map((u) => h('option', { value: u.id }, u.name)));
+    const pickB = h('select', { 'aria-label': 'Seconde personne' }, state.users.map((u, i) => h('option', { value: u.id, selected: i === 1 }, u.name)));
+    mount(linksBox,
+      adminLinks.length ? h('ul', { class: 'lv-list' }, adminLinks.map(([a, b], i) => h('li', { class: 'lv-row' },
+        h('span', { class: 'lv-row-main' }, `${nameOf(a)} et ${nameOf(b)}`),
+        h('button', { class: 'icon-btn', type: 'button', 'aria-label': 'Retirer ce lien', onclick: () => { adminLinks.splice(i, 1); drawLinks(); } }, icon('x', 16))))) : null,
+      h('div', { class: 'row gap wrap lv-link-row' }, pickA, h('span', null, 'vit avec'), pickB,
+        h('button', { class: 'btn small', type: 'button', onclick: () => {
+          const a = Number(pickA.value); const b = Number(pickB.value);
+          if (a === b) { toast('Choisissez deux personnes différentes', true); return; }
+          adminLinks.push([a, b]); drawLinks();
+        } }, icon('plus', 14), 'Ajouter')));
+  };
+  drawLinks();
   return h('section', { class: 'card' }, title,
     h('p', { class: 'muted' }, "Congés des parents et co-parents avec statut (souhaité, demandé, validé), congés imposés, visibilité choisie congé par congé, et calendrier des vacances. En bêta, seules les personnes cochées voient la page et reçoivent ses notifications : vous pouvez tester sans que le reste de la famille ne voie vos essais."),
     h('form', { class: 'stack', onsubmit: (e) => { e.preventDefault(); act(async () => {
@@ -228,7 +301,9 @@ export function leavesAdminSection({ redraw, refresh }) {
         mode: f.leaves_mode.value,
         notify: f.leaves_notify.checked,
         testers: [...e.target.querySelectorAll('input[name=leaves_tester]:checked')].map((x) => Number(x.value)),
+        links: adminLinks,
       });
+      adminLinks = null;
       toast('Réglages des congés enregistrés');
       await refresh();
       window.dispatchEvent(new Event('mq:nav'));
@@ -243,6 +318,12 @@ export function leavesAdminSection({ redraw, refresh }) {
           h('input', { type: 'checkbox', name: 'leaves_tester', value: u.id, checked: c.testers.includes(u.id) }), h('span', null, u.name))))),
       h('label', { class: 'check-field' }, h('input', { type: 'checkbox', name: 'leaves_notify', checked: c.notify }),
         h('span', null, 'Envoyer les notifications des congés (en bêta : aux testeurs seulement)')),
+      h('div', { class: 'field' }, h('span', { class: 'field-label' }, 'Foyers'),
+        h('p', { class: 'hint' }, c.households.length
+          ? `Reconnus actuellement : ${c.households.map((hh) => hh.map(nameOf).join(' + ')).join(' ; ')}.`
+          : 'Aucun foyer reconnu pour l\'instant.'),
+        h('p', { class: 'hint' }, "Mosaïque reconnaît un foyer grâce au réglage « conjoint·e » de Mon compte, ou à un lecteur de l'enfant qui partage avec un parent un cercle sans l'autre parent. Si ce n'est pas le cas, déclarez ici qui vit avec qui : ce lien ne sert qu'aux congés (il ne change pas les notifications)."),
+        linksBox),
       h('p', { class: 'hint' }, `${c.count} congé(s) enregistré(s). Les données restent en place quand vous changez d'état : passer à « Activée pour tout le monde » garde tout ce qui a été saisi pendant la bêta.`),
       h('div', { class: 'row end' }, h('button', { class: 'btn primary', type: 'submit' }, 'Enregistrer'))));
 }

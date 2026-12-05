@@ -2,20 +2,22 @@
 // Congés des adultes (fonctionnalité en bêta) : souhaités → demandés → validés (ou refusés), CP / RTT,
 // congés imposés par l'entreprise, visibilité choisie congé par congé.
 //
-// Cloisonnement : tout est rangé dans la table leave_entries et dans trois réglages (leaves_mode,
+// Cloisonnement : tout est rangé dans les tables leave_entries et leave_profiles et dans trois réglages (leaves_mode,
 // leaves_testers, leaves_notify). Aucune table existante n'est modifiée, et rien n'est écrit dans le
 // journal d'audit. Tant que la fonctionnalité est désactivée ou en bêta, une personne qui n'en fait pas
 // partie ne voit rien : les routes lui répondent « route inconnue », /me ne lui annonce rien et elle ne
-// reçoit aucune notification. Pour tout retirer : DROP TABLE leave_entries et supprimer ces réglages.
+// reçoit aucune notification. Pour tout retirer : DROP TABLE leave_entries, leave_profiles et supprimer ces réglages.
 //
 // Qui voit un congé :
-//   - son titulaire et son foyer (conjoint·e, au sens du réglage « conjoint·e » de Mon compte) ;
+//   - son titulaire et son foyer (voir graph() : lien « conjoint·e » de Mon compte, ou lecteur d'un enfant en
+//     garde partagée rattaché à un parent par un cercle commun) ;
 //   - la personne qui l'a saisi ;
 //   - s'il est « visible » : l'autre côté de la garde partagée, c'est-à-dire les autres parents désignés
 //     d'un enfant en garde partagée avec quelqu'un du foyer du titulaire, et leur propre foyer.
-// Qui peut saisir pour quelqu'un : soi-même, son ou sa conjoint·e, et l'autre parent d'un enfant en garde
-// partagée (par ex. pour renseigner les vacances déjà connues de l'ex pendant la bêta). Le titulaire peut
-// toujours modifier, masquer ou supprimer un congé saisi pour lui ; il n'est pas prévenu de la saisie.
+// Qui peut saisir pour quelqu'un (et régler ses jours travaillés) : soi-même et son foyer ; un parent désigné
+// peut aussi saisir pour l'autre côté (l'autre parent et son foyer), par ex. pour renseigner les vacances
+// déjà connues de l'ex. Le titulaire peut toujours modifier, masquer ou supprimer un congé saisi pour lui ;
+// il n'est pas prévenu de la saisie.
 
 const STATUSES = ['wish', 'requested', 'approved', 'refused'];
 const KINDS = ['cp', 'rtt', 'other'];
@@ -40,6 +42,11 @@ function setup(db) {
       updated_at TEXT NOT NULL DEFAULT (datetime('now'))
     );
     CREATE INDEX IF NOT EXISTS idx_leave_entries_dates ON leave_entries(start_date, end_date);
+    CREATE TABLE IF NOT EXISTS leave_profiles (
+      user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+      work_days TEXT NOT NULL DEFAULT '[1,2,3,4,5]',
+      works_public_holidays INTEGER NOT NULL DEFAULT 0
+    );
   `);
 }
 
@@ -50,31 +57,70 @@ function mount(api, deps) {
   /* ───── Réglages de la fonctionnalité ───── */
   const mode = () => { const m = getSetting('leaves_mode', 'off'); return MODES.includes(m) ? m : 'off'; };
   const testers = () => { const t = parseJ(getSetting('leaves_testers', '[]'), []); return Array.isArray(t) ? t.map(Number).filter(Number.isInteger) : []; };
+  const links = () => { const l = parseJ(getSetting('leaves_links', '[]'), []); return Array.isArray(l) ? l.filter((x) => Array.isArray(x) && x.length === 2 && x.every(Number.isInteger)) : []; };
   const notifyEnabled = () => getSetting('leaves_notify', 'false') === 'true';
   const hasAccess = (userId) => mode() === 'all' || (mode() === 'beta' && testers().includes(userId));
 
   /* ───── Liens entre adultes ───── */
-  function partnersOf(uid) {
-    return db.prepare('SELECT id FROM users WHERE partner_id=? UNION SELECT partner_id FROM users WHERE id=? AND partner_id IS NOT NULL').all(uid, uid).map((r) => r.id);
+  // Foyers : qui vit avec qui. Deux sources, combinées :
+  //   - le lien « conjoint·e » de Mon compte (dans un sens ou dans l'autre) ;
+  //   - les lecteurs d'un enfant en garde partagée (typiquement le compagnon ou la compagne d'un parent) :
+  //     un lecteur est rattaché au parent avec qui il partage un cercle dont aucun autre parent de l'enfant
+  //     ne fait partie (ex. le « cercle de la mère » : elle et son compagnon). S'il est rattachable à
+  //     plusieurs parents, ou à aucun, il n'est rattaché à personne.
+  // Le graphe est calculé une fois par requête (voir gate, qui le remet à zéro) : une page en fait de
+  // nombreux appels, mais un changement de cercle ou de lecteur doit être pris en compte immédiatement.
+  let graphCache = { adj: null, sharedKids: null };
+  function graph() {
+    if (graphCache.adj) return graphCache;
+    const adj = new Map();
+    const link = (a, b) => { if (a === b) return; (adj.get(a) || adj.set(a, new Set()).get(a)).add(b); (adj.get(b) || adj.set(b, new Set()).get(b)).add(a); };
+    for (const u of db.prepare('SELECT id, partner_id FROM users WHERE partner_id IS NOT NULL').all()) link(u.id, u.partner_id);
+    // Liens déclarés par un administrateur (Réglages > Congés : « Foyers »), utiles quand personne n'a
+    // renseigné son ou sa conjoint·e : ils ne servent qu'aux congés, rien d'autre (pas aux notifications).
+    for (const [a, b] of links()) link(a, b);
+    const circles = new Map();
+    for (const m of db.prepare('SELECT circle_id, user_id FROM circle_members').all()) (circles.get(m.circle_id) || circles.set(m.circle_id, new Set()).get(m.circle_id)).add(m.user_id);
+    const sharedKids = db.prepare('SELECT parent_ids, viewer_ids FROM children WHERE shared_custody=1').all()
+      .map((c) => ({ parents: parseJ(c.parent_ids, []), viewers: parseJ(c.viewer_ids, []) }));
+    // Garde-fou : un rattachement qui mettrait dans le même foyer deux parents d'un même enfant en garde
+    // partagée (par ex. un lecteur relié à la fois aux deux côtés) est ignoré.
+    const component = (start) => { const seen = new Set([start]); const todo = [start]; while (todo.length) for (const n of adj.get(todo.pop()) || []) if (!seen.has(n)) { seen.add(n); todo.push(n); } return seen; };
+    const mergesSides = (a, b) => {
+      const all = new Set([...component(a), ...component(b)]);
+      return sharedKids.some((k) => k.parents.filter((p) => all.has(p)).length > 1);
+    };
+    for (const k of sharedKids) {
+      for (const v of k.viewers) {
+        const cands = k.parents.filter((p) => [...circles.values()].some((m) => m.has(v) && m.has(p) && !k.parents.some((o) => o !== p && m.has(o))));
+        if (cands.length === 1 && !mergesSides(v, cands[0])) link(v, cands[0]);
+      }
+    }
+    graphCache = { adj, sharedKids };
+    return graphCache;
   }
-  const household = (uid) => new Set([uid, ...partnersOf(uid)]);
+  function household(uid) {
+    const { adj } = graph();
+    const seen = new Set([uid]); const todo = [uid];
+    while (todo.length) for (const n of adj.get(todo.pop()) || []) if (!seen.has(n)) { seen.add(n); todo.push(n); }
+    return seen;
+  }
   // Autres parents désignés des enfants en garde partagée dont `uid` est parent désigné.
   function otherParentsOf(uid) {
     const out = new Set();
-    for (const c of db.prepare('SELECT parent_ids FROM children WHERE shared_custody=1').all()) {
-      const pids = parseJ(c.parent_ids, []);
-      if (pids.includes(uid)) for (const p of pids) if (p !== uid) out.add(p);
-    }
+    for (const k of graph().sharedKids) if (k.parents.includes(uid)) for (const p of k.parents) if (p !== uid) out.add(p);
     return [...out];
   }
-  // L'autre côté de la garde, vu depuis le foyer du titulaire : autres parents et leur foyer.
-  function otherSide(ownerId) {
-    const mine = household(ownerId);
+  // L'autre côté de la garde, vu depuis le foyer de `uid` : autres parents et leur foyer.
+  function otherSide(uid) {
+    const mine = household(uid);
     const out = new Set();
     for (const m of mine) for (const p of otherParentsOf(m)) for (const x of household(p)) if (!mine.has(x)) out.add(x);
     return out;
   }
-  const canEnterFor = (actorId, ownerId) => household(actorId).has(ownerId) || otherParentsOf(actorId).includes(ownerId);
+  // Saisir pour quelqu'un : soi et son foyer ; un parent désigné peut aussi saisir pour l'autre côté
+  // (l'autre parent et son foyer), par exemple pour renseigner des vacances déjà connues.
+  const canEnterFor = (actorId, ownerId) => household(actorId).has(ownerId) || (otherParentsOf(actorId).length > 0 && otherSide(actorId).has(ownerId));
   function canSee(viewerId, row) {
     if (household(row.owner_id).has(viewerId) || row.created_by === viewerId) return true;
     return row.visibility === 'shared' && otherSide(row.owner_id).has(viewerId);
@@ -84,6 +130,7 @@ function mount(api, deps) {
   /* ───── Garde-fou d'accès ───── */
   // Une personne hors bêta ne doit même pas apprendre que la fonctionnalité existe : « route inconnue ».
   function gate(req, _res, next) {
+    graphCache = { adj: null, sharedKids: null };
     if (!req.user || !hasAccess(req.user.id)) return next(new HttpError(404, 'Route inconnue.'));
     next();
   }
@@ -154,15 +201,49 @@ function mount(api, deps) {
     res.json(rows.filter((r) => canSee(req.user.id, r)).map((r) => decode(r, req.user.id)));
   });
 
-  // Personnes pour qui l'on peut saisir un congé (soi, son foyer, l'autre parent de la garde partagée).
+  // Jours travaillés de chacun (réglables dans la page Congés) : jours de la semaine (0 = dimanche … 6 =
+  // samedi) et travail ou non les jours fériés. Par défaut : du lundi au vendredi, jours fériés chômés.
+  const DEFAULT_PROFILE = { work_days: [1, 2, 3, 4, 5], works_public_holidays: false };
+  function profileOf(uid) {
+    const r = db.prepare('SELECT work_days, works_public_holidays FROM leave_profiles WHERE user_id=?').get(uid);
+    if (!r) return { ...DEFAULT_PROFILE };
+    const days = parseJ(r.work_days, DEFAULT_PROFILE.work_days);
+    return { work_days: Array.isArray(days) ? days : DEFAULT_PROFILE.work_days, works_public_holidays: !!r.works_public_holidays };
+  }
+
+  // Personnes affichées dans la page : soi, son foyer, et l'autre côté de la garde partagée (autre parent et
+  // son foyer). `can_enter` : on peut saisir ses congés et régler ses jours travaillés.
   api.get('/leaves/people', gate, (req, res) => {
     const me = req.user.id;
-    const ids = [...new Set([me, ...household(me), ...otherParentsOf(me)])];
-    const rows = db.prepare(`SELECT id,name,color FROM users WHERE id IN (${placeholders(ids)})`).all(...ids);
     const mine = household(me);
-    const rel = (id) => (id === me ? 'self' : mine.has(id) ? 'partner' : 'other_parent');
-    const order = { self: 0, partner: 1, other_parent: 2 };
-    res.json(rows.map((u) => ({ ...u, relation: rel(u.id) })).sort((a, b) => order[a.relation] - order[b.relation] || a.name.localeCompare(b.name)));
+    const other = otherSide(me);
+    const others = new Set(otherParentsOf(me));
+    for (const m of mine) for (const p of otherParentsOf(m)) others.add(p);
+    const ids = [...new Set([...mine, ...other])];
+    const rows = db.prepare(`SELECT id,name,color FROM users WHERE id IN (${placeholders(ids)})`).all(...ids);
+    const rel = (id) => (id === me ? 'self' : mine.has(id) ? 'partner' : others.has(id) ? 'other_parent' : 'other_side');
+    const order = { self: 0, partner: 1, other_parent: 2, other_side: 3 };
+    res.json(rows.map((u) => ({ ...u, relation: rel(u.id), can_enter: canEnterFor(me, u.id), profile: profileOf(u.id) }))
+      .sort((a, b) => order[a.relation] - order[b.relation] || a.name.localeCompare(b.name)));
+  });
+
+  api.put('/leaves/profile/:userId', gate, (req, res) => {
+    const uid = Number(req.params.userId);
+    if (!Number.isInteger(uid) || !db.prepare('SELECT 1 FROM users WHERE id=?').get(uid)) throw new HttpError(404, 'Personne introuvable.');
+    if (!canEnterFor(req.user.id, uid)) throw new HttpError(403, 'Vous ne pouvez pas régler les jours travaillés de cette personne.');
+    const b = req.body || {};
+    const cur = profileOf(uid);
+    let days = cur.work_days;
+    if (b.work_days !== undefined) {
+      if (!Array.isArray(b.work_days) || !b.work_days.every((d) => Number.isInteger(d) && d >= 0 && d <= 6)) throw bad('Jours travaillés invalides.');
+      days = [...new Set(b.work_days)].sort();
+    }
+    const holidays = b.works_public_holidays !== undefined ? !!b.works_public_holidays : cur.works_public_holidays;
+    db.prepare(`INSERT INTO leave_profiles(user_id, work_days, works_public_holidays) VALUES(?,?,?)
+      ON CONFLICT(user_id) DO UPDATE SET work_days=excluded.work_days, works_public_holidays=excluded.works_public_holidays`)
+      .run(uid, JSON.stringify(days), holidays ? 1 : 0);
+    refreshAll();
+    res.json(profileOf(uid));
   });
 
   api.post('/leaves', gate, (req, res) => {
@@ -213,9 +294,20 @@ function mount(api, deps) {
   });
 
   // Administration : état de la fonctionnalité, testeurs, notifications.
-  api.get('/settings/leaves', requireAdmin, (req, res) => {
-    res.json({ mode: mode(), testers: testers(), notify: notifyEnabled(), count: db.prepare('SELECT COUNT(*) n FROM leave_entries').get().n });
-  });
+  // Foyers reconnus (groupes de plus d'une personne), pour que l'administrateur vérifie le résultat.
+  function households() {
+    graphCache = { adj: null, sharedKids: null };
+    const users = db.prepare('SELECT id FROM users ORDER BY name').all().map((u) => u.id);
+    const done = new Set(); const out = [];
+    for (const u of users) {
+      if (done.has(u)) continue;
+      const hh = [...household(u)]; hh.forEach((x) => done.add(x));
+      if (hh.length > 1) out.push(hh);
+    }
+    return out;
+  }
+  const adminState = () => ({ mode: mode(), testers: testers(), notify: notifyEnabled(), links: links(), households: households(), count: db.prepare('SELECT COUNT(*) n FROM leave_entries').get().n });
+  api.get('/settings/leaves', requireAdmin, (req, res) => res.json(adminState()));
   api.put('/settings/leaves', requireAdmin, (req, res) => {
     const b = req.body || {};
     if (b.mode !== undefined) {
@@ -228,8 +320,31 @@ function mount(api, deps) {
       setSetting('leaves_testers', JSON.stringify(ids));
     }
     if (b.notify !== undefined) setSetting('leaves_notify', b.notify ? 'true' : 'false');
+    if (b.links !== undefined) {
+      if (!Array.isArray(b.links)) throw bad('Liste de foyers invalide.');
+      const exists = (id) => !!db.prepare('SELECT 1 FROM users WHERE id=?').get(id);
+      const clean = [];
+      for (const l of b.links) {
+        const [x, y] = Array.isArray(l) ? l.map(Number) : [];
+        if (!Number.isInteger(x) || !Number.isInteger(y) || x === y || !exists(x) || !exists(y)) throw bad('Lien de foyer invalide.');
+        if (!clean.some(([p, q]) => (p === x && q === y) || (p === y && q === x))) clean.push([x, y]);
+      }
+      // Refus si un lien place les deux parents d'un même enfant en garde partagée dans le même foyer (on ne
+      // compte que les rapprochements dus aux liens déclarés ici, pas ceux qui existeraient déjà sans eux).
+      const before = getSetting('leaves_links', '[]');
+      const clashes = () => {
+        graphCache = { adj: null, sharedKids: null };
+        const { sharedKids } = graph();
+        return new Set(sharedKids.flatMap((k) => k.parents.flatMap((p) => k.parents.filter((o) => o > p && household(p).has(o)).map((o) => `${p}-${o}`))));
+      };
+      setSetting('leaves_links', '[]');
+      const base = clashes();
+      setSetting('leaves_links', JSON.stringify(clean));
+      const added = [...clashes()].filter((x) => !base.has(x));
+      if (added.length) { setSetting('leaves_links', before); graphCache = { adj: null, sharedKids: null }; throw bad('Ce lien mettrait les deux parents d\'un même enfant dans le même foyer.'); }
+    }
     refreshAll();
-    res.json({ mode: mode(), testers: testers(), notify: notifyEnabled(), count: db.prepare('SELECT COUNT(*) n FROM leave_entries').get().n });
+    res.json(adminState());
   });
 
   return {
