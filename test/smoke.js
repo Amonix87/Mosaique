@@ -99,6 +99,17 @@ async function testDateUtils() {
   assert.strictEqual(core.frToIso('', false), '', 'champ vide accepté');
   assert.strictEqual(core.frToIso('22/09', false), 'invalide', 'saisie incomplète rejetée proprement');
   console.log('✔ Fonctions de date française vérifiées');
+  const nav = await import('../public/js/nav.js');
+  const settings = { recipes_enabled: false, courses_enabled: true, leaves: { enabled: true } };
+  const def = nav.splitNav(settings, null);
+  assert.deepStrictEqual(def.tabbar.map((d) => d.path), ['accueil', 'agenda', 'garde', 'taches', 'budget'], 'barre du bas par défaut inchangée');
+  assert.ok(def.more.some((d) => d.path === 'conges') && !def.all.some((d) => d.path === 'recettes'), 'pages désactivées absentes, Congés dans « Plus »');
+  const mine = nav.splitNav(settings, ['conges', 'courses', 'recettes', 'inconnue']);
+  assert.deepStrictEqual(mine.tabbar.map((d) => d.path), ['conges', 'courses', 'accueil', 'agenda', 'garde'], "l'ordre choisi passe en premier, les pages désactivées ou inconnues sont ignorées");
+  assert.ok(!mine.desktop.some((d) => d.path === 'accueil'), "l'accueil reste hors du menu du haut sur ordinateur");
+  assert.deepStrictEqual(nav.moveInOrder(['a', 'b', 'c'], 'c', -1), ['a', 'c', 'b']);
+  assert.deepStrictEqual(nav.moveInOrder(['a', 'b', 'c'], 'a', -1), ['a', 'b', 'c'], 'déjà en tête : rien ne bouge');
+  console.log('✔ Ordre des liens de navigation (fonctions pures) vérifié');
 }
 
 // Répartition d'une dépense (barre à curseurs, public/js/split.js) : quoi qu'on fasse, le total reste 100 %.
@@ -1953,6 +1964,83 @@ async function main() {
     ok(await bob.put('/api/me', { current_password: 'motdepasse2', new_password: 'motdepasse2bis' }), 200, 'mot de passe changé');
     ok(await bob2.get('/api/me'), 401, "l'autre appareil doit se reconnecter");
     ok(await bob.get('/api/me'), 200, 'l\'appareil courant reste connecté');
+
+    // ───── Ordre personnel des liens de navigation ─────
+    assert.strictEqual((await bob.get('/api/me')).body.user.nav_order, null, 'ordre par défaut tant que rien n\'est choisi');
+    ok(await bob.put('/api/me', { nav_order: ['budget', 'accueil', 'agenda'] }), 200, 'Bob range ses liens');
+    assert.deepStrictEqual((await bob.get('/api/me')).body.user.nav_order, ['budget', 'accueil', 'agenda']);
+    assert.strictEqual((await alice.get('/api/me')).body.user.nav_order, null, 'propre à chacun : Alice n\'est pas touchée');
+    ok(await bob.put('/api/me', { nav_order: ['<script>'] }), 400, 'identifiant de page invalide refusé');
+    ok(await bob.put('/api/me', { nav_order: 'budget' }), 400, 'une liste est attendue');
+    ok(await bob.put('/api/me', { nav_order: null }), 200, 'retour à l\'ordre par défaut');
+    assert.strictEqual((await bob.get('/api/me')).body.user.nav_order, null);
+
+    // ───── Congés (bêta) : cloisonnement, visibilité, saisie pour autrui ─────
+    // Alice (A) et Bob (B) sont les parents d'un enfant en garde partagée ; Carla (C) est la conjointe d'Alice.
+    const kidL = (await alice.post('/api/children', { name: 'Lou', color: '#a1b2c3', parent_ids: [A, B] })).body.id;
+    ok(await alice.put('/api/me', { partner_id: C }), 200);
+    assert.deepStrictEqual((await alice.get('/api/me')).body.settings.leaves, { enabled: false }, 'désactivée par défaut');
+    ok(await alice.get('/api/leaves?from=2027-01-01&to=2027-12-31'), 404, 'désactivée : la route n\'existe pas');
+    ok(await bob.get('/api/settings/leaves'), 403, 'réglages réservés aux administrateurs');
+    ok(await alice.put('/api/settings/leaves', { mode: 'beta', testers: [A], notify: true }), 200, 'Alice passe en bêta, seule testeuse');
+    assert.deepStrictEqual((await alice.get('/api/me')).body.settings.leaves, { enabled: true, beta: true });
+    assert.deepStrictEqual((await bob.get('/api/me')).body.settings.leaves, { enabled: false }, 'Bob n\'apprend rien de la bêta');
+    ok(await bob.get('/api/leaves?from=2027-01-01&to=2027-12-31'), 404, 'hors bêta : route inconnue');
+    ok(await bob.post('/api/leaves', { start_date: '2027-07-05', end_date: '2027-07-09', visibility: 'shared' }), 404, 'hors bêta : pas de saisie');
+    const people = (await alice.get('/api/leaves/people')).body;
+    assert.deepStrictEqual(people.map((p) => [p.id, p.relation]), [[A, 'self'], [C, 'partner'], [B, 'other_parent']], 'Alice peut saisir pour elle, sa conjointe et l\'autre parent');
+    ok(await alice.post('/api/leaves', { start_date: '2027-07-05', end_date: '2027-07-16' }), 400, 'la visibilité doit être choisie à chaque ajout');
+    ok(await alice.post('/api/leaves', { start_date: '2027-07-16', end_date: '2027-07-05', visibility: 'shared' }), 400, 'dates à l\'envers refusées');
+    const bobNotifCount = async () => (await bob.get('/api/notifications')).body.filter((n) => n.link === '#/conges').length;
+    const carlaNotifCount = async () => (await carla.get('/api/notifications')).body.filter((n) => n.link === '#/conges').length;
+    const lvA = (await alice.post('/api/leaves', { start_date: '2027-07-05', end_date: '2027-07-16', status: 'requested', kind: 'cp', visibility: 'shared' })).body;
+    assert.strictEqual(lvA.owner_id, A);
+    const lvPriv = (await alice.post('/api/leaves', { start_date: '2027-08-02', end_date: '2027-08-06', status: 'wish', visibility: 'private' })).body;
+    const lvImp = (await alice.post('/api/leaves', { start_date: '2027-08-09', end_date: '2027-08-13', status: 'wish', imposed: true, visibility: 'shared' })).body;
+    assert.strictEqual(lvImp.status, 'approved', 'un congé imposé est forcément validé');
+    // Les vacances de Bob, saisies par Alice pendant la bêta.
+    const lvB = (await alice.post('/api/leaves', { owner_id: B, start_date: '2027-07-19', end_date: '2027-07-30', status: 'approved', visibility: 'shared' })).body;
+    assert.ok(lvB.entered_by_other && lvB.can_edit, 'saisi pour quelqu\'un d\'autre, modifiable par qui l\'a saisi');
+    assert.strictEqual(await bobNotifCount(), 0, 'en bêta, Bob (non testeur) ne reçoit aucune notification');
+    assert.strictEqual(await carlaNotifCount(), 0, 'ni Carla (conjointe, non testeuse)');
+    assert.ok(!(await bob.get('/api/audit?area=garde')).body.entries.some((e) => /cong/i.test(e.summary)), 'rien dans le journal d\'historique');
+    // Bob rejoint la bêta : il voit ce qui est visible, pas le congé masqué d'Alice.
+    ok(await alice.put('/api/settings/leaves', { testers: [A, B] }), 200);
+    const seenByBob = (await bob.get('/api/leaves?from=2027-01-01&to=2027-12-31')).body.map((l) => l.id).sort();
+    assert.deepStrictEqual(seenByBob, [lvA.id, lvImp.id, lvB.id].sort(), 'Bob voit les congés visibles d\'Alice et le sien, pas le congé masqué');
+    assert.ok(!(await bob.get('/api/leaves?from=2027-01-01&to=2027-12-31')).body.find((l) => l.id === lvA.id).can_edit, 'Bob ne peut pas modifier un congé d\'Alice');
+    ok(await bob.put(`/api/leaves/${lvA.id}`, { status: 'approved' }), 403, 'refusé côté serveur aussi');
+    ok(await bob.put(`/api/leaves/${lvPriv.id}`, { status: 'approved' }), 404, 'un congé masqué n\'existe pas pour lui');
+    // Le titulaire d'un congé saisi pour lui peut le modifier et le masquer, sans avoir été prévenu de sa saisie.
+    ok(await bob.put(`/api/leaves/${lvB.id}`, { visibility: 'private' }), 200, 'Bob masque le congé saisi pour lui');
+    assert.ok((await alice.get('/api/leaves?from=2027-01-01&to=2027-12-31')).body.some((l) => l.id === lvB.id), 'Alice, qui l\'a saisi, le voit encore');
+    ok(await bob.put(`/api/leaves/${lvB.id}`, { owner_id: A, status: 'refused' }), 200, 'le titulaire ne peut pas être changé (ignoré)');
+    assert.strictEqual((await bob.get('/api/leaves?from=2027-01-01&to=2027-12-31')).body.find((l) => l.id === lvB.id).owner_id, B);
+    // Notifications : seulement aux testeurs de l'autre côté, et jamais au titulaire.
+    const before = await bobNotifCount();
+    ok(await alice.put(`/api/leaves/${lvA.id}`, { status: 'approved' }), 200, 'congé d\'Alice validé');
+    assert.strictEqual(await bobNotifCount(), before + 1, 'Bob (testeur, autre parent) est prévenu');
+    assert.strictEqual(await carlaNotifCount(), 0, 'Carla, hors bêta, ne reçoit rien même en tant que conjointe');
+    ok(await alice.put(`/api/leaves/${lvPriv.id}`, { status: 'requested' }), 200);
+    assert.strictEqual(await bobNotifCount(), before + 1, 'un congé masqué ne prévient personne');
+    ok(await alice.put('/api/settings/leaves', { notify: false }), 200);
+    ok(await alice.put(`/api/leaves/${lvA.id}`, { status: 'requested' }), 200);
+    assert.strictEqual(await bobNotifCount(), before + 1, 'notifications coupées par l\'administrateur');
+    // Carla (conjointe d'Alice) une fois en bêta : elle voit tout le foyer, y compris le congé masqué.
+    ok(await alice.put('/api/settings/leaves', { mode: 'all' }), 200, 'activée pour tout le monde');
+    assert.deepStrictEqual((await carla.get('/api/me')).body.settings.leaves, { enabled: true, beta: false });
+    const seenByCarla = (await carla.get('/api/leaves?from=2027-01-01&to=2027-12-31')).body.map((l) => l.id);
+    assert.ok(seenByCarla.includes(lvPriv.id), 'la conjointe voit le congé masqué pour l\'autre parent');
+    ok(await carla.put(`/api/leaves/${lvPriv.id}`, { note: 'Bretagne ?' }), 200, 'et peut le compléter');
+    // Effacer ses données de test.
+    const cleared = (await alice.post('/api/leaves/clear-mine')).body;
+    assert.strictEqual(cleared.deleted, 4, 'les 4 congés saisis par Alice sont supprimés');
+    assert.strictEqual((await carla.get('/api/leaves?from=2027-01-01&to=2027-12-31')).body.length, 0);
+    ok(await alice.put('/api/settings/leaves', { mode: 'off' }), 200);
+    ok(await bob.get('/api/leaves?from=2027-01-01&to=2027-12-31'), 404, 'désactivée à nouveau');
+    ok(await alice.put('/api/me', { partner_id: null }), 200);
+    void kidL;
+    console.log('✔ Congés (bêta) et ordre de navigation vérifiés');
 
     // Installabilité PWA (icône sur l'écran d'accueil, ouverture en plein écran)
     const manifestRes = await fetch(`${BASE}/manifest.webmanifest`);

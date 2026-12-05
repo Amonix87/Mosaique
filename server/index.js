@@ -140,7 +140,9 @@ function emitTo(userIds, payload) {
 function circleMemberIds(circleId) {
   return db.prepare('SELECT user_id FROM circle_members WHERE circle_id=?').all(circleId).map((r) => r.user_id);
 }
-function notify(userIds, { kind, title, body = null, link = null }, exceptId = null) {
+// `opts.only` (facultatif) : filtre appliqué aux destinataires APRÈS l'ajout des conjoint·es — sert aux
+// fonctionnalités en bêta (voir server/leaves.js), pour qu'un·e conjoint·e hors bêta ne reçoive rien.
+function notify(userIds, { kind, title, body = null, link = null }, exceptId = null, opts = {}) {
   const base = [...new Set(userIds)];
   // Le/la conjoint·e d'une personne notifiée l'est aussi automatiquement (réglage personnel de
   // chacun, dans Mon compte) — pratique pour qu'un beau-parent qui vit avec le responsable soit au
@@ -148,7 +150,7 @@ function notify(userIds, { kind, title, body = null, link = null }, exceptId = n
   const partners = base.length
     ? db.prepare(`SELECT partner_id FROM users WHERE id IN (${placeholders(base)}) AND partner_id IS NOT NULL`).all(...base).map((r) => r.partner_id)
     : [];
-  const targets = [...new Set([...base, ...partners])].filter((id) => id !== exceptId);
+  const targets = [...new Set([...base, ...partners])].filter((id) => id !== exceptId && (!opts.only || opts.only(id)));
   const ins = db.prepare('INSERT INTO notifications(user_id,kind,title,body,link) VALUES(?,?,?,?,?)');
   for (const id of targets) ins.run(id, kind, title, body, link);
   emitTo(targets, { type: 'notify', kind, title });
@@ -230,6 +232,14 @@ const api = express.Router();
 app.use('/api', api);
 
 /* ───────────────────────── État, installation, connexion ───────────────────────── */
+// Ordre personnel des liens de navigation (barre du bas sur mobile, menu en haut sur ordinateur) : une
+// liste d'identifiants de pages choisie par chacun dans Réglages. Les pages qui n'y figurent pas
+// (nouvelles pages, pages réactivées) se rangent après, dans l'ordre par défaut : voir public/js/app.js.
+const NAV_ID = /^[a-z]{2,20}$/;
+function navOrderOf(u) {
+  const list = parseJ(u.nav_order || 'null', null);
+  return Array.isArray(list) ? list.filter((x) => typeof x === 'string' && NAV_ID.test(x)) : null;
+}
 function meState(u) {
   const users = db.prepare('SELECT id,name,email,color,is_admin,claimed FROM users ORDER BY name').all()
     .map((x) => ({ id: x.id, name: x.name, color: x.color, is_admin: !!x.is_admin, claimed: !!x.claimed, ...(u.is_admin ? { email: x.email } : {}) }));
@@ -244,7 +254,7 @@ function meState(u) {
     .map((c) => ({ ...c, parent_ids: parseJ(c.parent_ids, []), viewer_ids: parseJ(c.viewer_ids, []), shared_custody: !!c.shared_custody }));
   const unread = db.prepare('SELECT COUNT(*) n FROM notifications WHERE user_id=? AND read=0').get(u.id).n;
   return {
-    user: { id: u.id, name: u.name, email: u.email, color: u.color, is_admin: !!u.is_admin, ical_token: u.ical_token, email_notify: !!u.email_notify, homework_recap: !!u.homework_recap, partner_id: u.partner_id ?? null, app_installed: !!u.app_installed_at },
+    user: { id: u.id, name: u.name, email: u.email, color: u.color, is_admin: !!u.is_admin, ical_token: u.ical_token, email_notify: !!u.email_notify, homework_recap: !!u.homework_recap, partner_id: u.partner_id ?? null, app_installed: !!u.app_installed_at, nav_order: navOrderOf(u) },
     users, circles, children, unread,
     settings: {
       family_name: getSetting('family_name', 'Ma famille'),
@@ -258,6 +268,7 @@ function meState(u) {
       smtp_configured: mailer.configured(),
       public_url: mailer.publicUrl(),
       vapid_public_key: push.publicKey,
+      leaves: leavesFeature.publicState(u),
     },
   };
 }
@@ -392,7 +403,11 @@ api.post('/me/installed', (req, res) => {
 });
 
 api.put('/me', (req, res) => {
-  const { name, color, current_password, new_password, email_notify, homework_recap, partner_id } = req.body || {};
+  const { name, color, current_password, new_password, email_notify, homework_recap, partner_id, nav_order } = req.body || {};
+  if (nav_order !== undefined) {
+    if (nav_order !== null && (!Array.isArray(nav_order) || nav_order.length > 40 || !nav_order.every((x) => typeof x === 'string' && NAV_ID.test(x)))) throw bad('Ordre de navigation invalide.');
+    db.prepare('UPDATE users SET nav_order=? WHERE id=?').run(nav_order === null ? null : JSON.stringify([...new Set(nav_order)]), req.user.id);
+  }
   if (name !== undefined) {
     if (!String(name).trim()) throw bad('Le nom ne peut pas être vide.');
     db.prepare('UPDATE users SET name=? WHERE id=?').run(String(name).trim().slice(0, 80), req.user.id);
@@ -2629,6 +2644,9 @@ api.get('/geocode', async (req, res) => {
   // configuré, injoignable...) doit rester distinguable de ce cas, sinon impossible à diagnostiquer.
   try { res.json(await run); } catch (e) { console.error('geocode', e.message); throw new HttpError(502, "Service de recherche d'adresse indisponible."); }
 });
+
+/* ───────────────────────── Congés (bêta, module séparé) ───────────────────────── */
+const leavesFeature = require('./leaves').mount(api, { db, getSetting, setSetting, HttpError, bad, validDate, parseD, parseJ, placeholders, notify, emitTo, requireAdmin });
 
 api.get('/holidays', (req, res) => {
   const zone = ['A', 'B', 'C'].includes(req.query.zone) ? req.query.zone : 'B';

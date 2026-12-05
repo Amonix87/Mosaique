@@ -63,7 +63,7 @@ button, input, select, textarea { font: inherit; color: inherit; }
 .auth-mark { display: inline-flex; align-items: center; justify-content: center; width: 32px; height: 32px; }
 .auth-mark img { width: 100%; height: 100%; object-fit: contain; filter: drop-shadow(0 2px 4px rgba(0,0,0,.25)); }
 .auth-mark.small { width: 27px; height: 27px; }
-.nav-desktop { display: none; gap: .2rem; flex: 1; }
+.nav-desktop { display: none; gap: .2rem; flex: 1; min-width: 0; overflow-x: auto; scrollbar-width: none; }
 .nav-desktop .nav-item { display: flex; align-items: center; gap: .4rem; padding: .5rem .8rem; border-radius: 999px; color: var(--ink-soft); text-decoration: none; font-size: .92rem; transition: background-color .15s ease, color .15s ease, transform .15s ease; }
 .nav-desktop .nav-item:hover { background: var(--line); color: var(--ink); transform: translateY(-1px); }
 .nav-desktop .nav-item.on { background: var(--accent-soft); color: var(--accent); }
@@ -477,3 +477,51 @@ dialog.viewer::backdrop { background: rgba(0, 0, 0, .6); }
 /* « Au réel » (selon la garde) sous une facture périscolaire du Budget */
 .alloc-hint { display: block; color: var(--muted, #6b7280); }
 .alloc-hint.changed { color: #8a4b00; font-weight: 600; }
+
+/* ───── Réglages : ordre des liens de navigation ───── */
+.nav-order { list-style: none; padding: 0; margin: .4rem 0; display: flex; flex-direction: column; gap: 2px; }
+.nav-order-row { display: flex; align-items: center; gap: .6rem; padding: .25rem .4rem; border-radius: var(--radius-sm); background: var(--paper); }
+.nav-order-row svg:first-child { color: var(--accent); flex: none; }
+.nav-order-label { flex: 1; }
+.nav-order-row .icon-btn { width: 34px; height: 34px; }
+.nav-order-row .icon-btn:disabled { opacity: .25; cursor: default; }
+.nav-order-sep { font-size: .75rem; text-transform: uppercase; letter-spacing: .04em; color: var(--ink-soft); padding: .6rem .4rem .2rem; border-top: 1px dashed var(--line); margin-top: .3rem; }
+
+/* ───── Congés (bêta) : calendrier en couches ───── */
+.lv-beta { border-style: dashed; }
+.lv-legend { display: flex; flex-wrap: wrap; gap: .4rem .9rem; font-size: .8rem; color: var(--ink-soft); }
+.lv-legend-item { display: inline-flex; align-items: center; gap: .35rem; }
+.lv-swatch { display: inline-block; width: 18px; height: 12px; border-radius: 3px; flex: none; --c: var(--accent); }
+.lv-swatch.hol { background: var(--accent-soft); }
+.lv-block { padding: .9rem .9rem .7rem; }
+.lv-title { margin: 0; text-transform: capitalize; font-size: 1rem; }
+.lv-scroll { overflow-x: auto; margin-top: .5rem; -webkit-overflow-scrolling: touch; }
+.lv-grid { display: grid; grid-template-columns: minmax(84px, 120px) repeat(var(--n), minmax(20px, 1fr)); gap: 2px 0; min-width: min-content; }
+.lv-label { position: sticky; left: 0; z-index: 1; background: var(--card); display: flex; align-items: center; gap: .35rem; font-size: .8rem; padding-right: .4rem; white-space: nowrap; overflow: hidden; }
+.lv-label span:last-child { overflow: hidden; text-overflow: ellipsis; }
+.lv-head { display: flex; flex-direction: column; align-items: center; font-size: .7rem; line-height: 1.15; color: var(--ink-soft); padding-bottom: 2px; }
+.lv-head small { font-size: .6rem; text-transform: uppercase; }
+.lv-head.today span { background: var(--accent); color: #fff; border-radius: 999px; padding: 0 .25rem; }
+.lv-cell { height: 22px; border: none; padding: 0; margin: 0; background: transparent; display: block; }
+.lv-cell.we, .lv-head.we { background: color-mix(in srgb, var(--line) 55%, transparent); }
+.lv-cell.hol, .lv-head.hol { background: var(--accent-soft); }
+.lv-cell.custody { --c: transparent; box-shadow: inset 0 -8px 0 color-mix(in srgb, var(--c) 75%, transparent); }
+.lv-cell.leave { cursor: pointer; margin: 2px 0; height: 18px; }
+.lv-cell.leave.first { border-top-left-radius: 5px; border-bottom-left-radius: 5px; margin-left: 1px; }
+.lv-cell.leave.last { border-top-right-radius: 5px; border-bottom-right-radius: 5px; margin-right: 1px; }
+:is(.lv-cell, .lv-swatch).approved { background: var(--c); }
+:is(.lv-cell, .lv-swatch).requested { background: repeating-linear-gradient(135deg, var(--c) 0 3px, color-mix(in srgb, var(--c) 25%, var(--card)) 3px 6px); }
+:is(.lv-cell, .lv-swatch).wish { background: color-mix(in srgb, var(--c) 28%, var(--card)); }
+:is(.lv-cell, .lv-swatch).refused { background: transparent; box-shadow: inset 0 0 0 1px var(--line); }
+:is(.lv-cell, .lv-swatch).imposed { box-shadow: inset 0 -4px 0 var(--ink); }
+.lv-cell.leave:focus-visible { outline: 2px solid var(--ring); outline-offset: 1px; }
+.lv-group + .lv-group { margin-top: .8rem; }
+.lv-group h3 { font-size: .9rem; margin: .2rem 0 .4rem; }
+.lv-list { list-style: none; padding: 0; margin: 0; display: flex; flex-direction: column; gap: .4rem; }
+.lv-row { display: flex; align-items: center; gap: .7rem; padding: .5rem .6rem; border: 1px solid var(--line); border-radius: var(--radius-sm); }
+.lv-row .lv-swatch { width: 10px; height: 36px; }
+.lv-row.refused strong { text-decoration: line-through; color: var(--ink-soft); }
+.lv-row-main { flex: 1; display: flex; flex-direction: column; gap: .25rem; }
+.lv-row .tag { gap: .2rem; }
+.lv-by { font-size: .78rem; }
+.field .check-field input { width: auto; flex: none; }
