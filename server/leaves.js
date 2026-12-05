@@ -6,7 +6,7 @@
 // leaves_testers, leaves_notify). Aucune table existante n'est modifiée, et rien n'est écrit dans le
 // journal d'audit. Tant que la fonctionnalité est désactivée ou en bêta, une personne qui n'en fait pas
 // partie ne voit rien : les routes lui répondent « route inconnue », /me ne lui annonce rien et elle ne
-// reçoit aucune notification. Pour tout retirer : DROP TABLE leave_entries, leave_profiles et supprimer ces réglages.
+// reçoit aucune notification. Pour tout retirer : DROP TABLE leave_entries, leave_profiles, leave_child_periods et supprimer ces réglages.
 //
 // Qui voit un congé :
 //   - son titulaire et son foyer (voir graph() : lien « conjoint·e » de Mon compte, ou lecteur d'un enfant en
@@ -42,6 +42,23 @@ function setup(db) {
       updated_at TEXT NOT NULL DEFAULT (datetime('now'))
     );
     CREATE INDEX IF NOT EXISTS idx_leave_entries_dates ON leave_entries(start_date, end_date);
+    -- Phase 2 : périodes sans mode de garde (nounou, crèche, centre fermé…) et solutions trouvées
+    -- (grands-parents, stage…) pour les enfants hors garde partagée.
+    CREATE TABLE IF NOT EXISTS leave_child_periods (
+      id INTEGER PRIMARY KEY,
+      child_id INTEGER NOT NULL REFERENCES children(id) ON DELETE CASCADE,
+      kind TEXT NOT NULL CHECK (kind IN ('closure','solution')),
+      label TEXT,
+      start_date TEXT NOT NULL,
+      end_date TEXT NOT NULL,
+      certainty TEXT NOT NULL DEFAULT 'confirmed' CHECK (certainty IN ('probable','confirmed')),
+      impact TEXT NOT NULL CHECK (impact IN ('shared','private')),
+      note TEXT,
+      created_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+    CREATE INDEX IF NOT EXISTS idx_leave_child_periods ON leave_child_periods(child_id, start_date);
     CREATE TABLE IF NOT EXISTS leave_profiles (
       user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
       work_days TEXT NOT NULL DEFAULT '[1,2,3,4,5]',
@@ -286,11 +303,146 @@ function mount(api, deps) {
     res.json({ ok: true });
   });
 
-  // « Effacer mes données de test » : tous les congés que j'ai saisis moi-même (pour moi ou pour d'autres).
+  // « Effacer mes données de test » : tous les congés et périodes d'enfants que j'ai saisis moi-même.
   api.post('/leaves/clear-mine', gate, (req, res) => {
     const r = db.prepare('DELETE FROM leave_entries WHERE created_by=?').run(req.user.id);
+    const r2 = db.prepare('DELETE FROM leave_child_periods WHERE created_by=?').run(req.user.id);
     refreshAll();
-    res.json({ deleted: r.changes });
+    res.json({ deleted: r.changes, deleted_child_periods: r2.changes });
+  });
+
+  /* ───── Phase 2 : enfants hors garde partagée ───── */
+  // Pour un enfant hors garde partagée, son « foyer » est celui de ses parents désignés. Ce foyer voit et
+  // modifie tout ; l'autre côté de la garde partagée ne voit que les périodes marquées « impact sur la garde
+  // partagée ». Un enfant sans parent désigné reste ouvert à tous (comportement habituel de Mosaïque).
+  const childRow = (id) => db.prepare('SELECT id,name,color,parent_ids,shared_custody FROM children WHERE id=?').get(id);
+  function childHome(c) {
+    const pids = parseJ(c.parent_ids, []);
+    const home = new Set();
+    for (const p of pids) for (const x of household(p)) home.add(x);
+    return { pids, home };
+  }
+  function childAccess(uid, c) {
+    const { pids, home } = childHome(c);
+    if (!pids.length) return 'edit';
+    if (home.has(uid)) return 'edit';
+    const side = new Set(); for (const p of pids) for (const x of otherSide(p)) side.add(x);
+    return side.has(uid) ? 'shared_only' : null;
+  }
+  const PERIOD_KINDS = ['closure', 'solution'];
+  const CERTAINTIES = ['probable', 'confirmed'];
+  function readPeriod(b, cur) {
+    const v = { ...(cur || {}) };
+    for (const k of ['child_id', 'kind', 'label', 'start_date', 'end_date', 'certainty', 'impact', 'note']) if (b[k] !== undefined) v[k] = b[k];
+    v.child_id = Number(v.child_id);
+    const c = childRow(v.child_id);
+    if (!c) throw bad('Enfant introuvable.');
+    if (c.shared_custody) throw bad('Cet enfant est en garde partagée : ses nuits se gèrent dans Garde.');
+    if (!PERIOD_KINDS.includes(v.kind)) throw bad('Type inconnu.');
+    if (!validDate(v.start_date) || !validDate(v.end_date)) throw bad('Dates invalides.');
+    if (v.end_date < v.start_date) throw bad('La date de fin doit être après la date de début.');
+    if (parseD(v.end_date) - parseD(v.start_date) > 366 * 86400000) throw bad('Période trop longue (un an maximum).');
+    if (!CERTAINTIES.includes(v.certainty || 'confirmed')) throw bad('Certitude inconnue.');
+    v.certainty = v.certainty || 'confirmed';
+    if (!VISIBILITIES.includes(v.impact)) throw bad('Indiquez si cette période a un impact sur la garde partagée.');
+    v.label = v.label ? String(v.label).trim().slice(0, 80) || null : null;
+    v.note = v.note ? String(v.note).trim().slice(0, 300) || null : null;
+    return { v, c };
+  }
+  function announcePeriod(actor, row, c, what) {
+    if (!notifyEnabled() || row.impact !== 'shared') return;
+    const side = new Set(); for (const p of childHome(c).pids) for (const x of otherSide(p)) side.add(x);
+    const targets = [...side].filter((id) => id !== actor.id && hasAccess(id));
+    if (!targets.length) return;
+    const period = row.start_date === row.end_date ? `le ${frDate(row.start_date)}` : `du ${frDate(row.start_date)} au ${frDate(row.end_date)}`;
+    const what2 = row.kind === 'closure' ? 'sans mode de garde' : `solution trouvée${row.label ? ` (${row.label})` : ''}`;
+    const title = what === 'deleted' ? `${c.name} : période retirée` : `${c.name} : ${what2}`;
+    notify(targets, { kind: 'leave', title, body: period, link: '#/conges' }, actor.id, { only: hasAccess });
+  }
+  const decodePeriod = (r, access) => ({
+    id: r.id, child_id: r.child_id, kind: r.kind, label: r.label, start_date: r.start_date, end_date: r.end_date,
+    certainty: r.certainty, impact: r.impact, note: r.note, created_by: r.created_by, can_edit: access === 'edit',
+  });
+
+  // Enfants hors garde partagée affichés dans la page, avec leurs périodes sur l'intervalle demandé.
+  api.get('/leaves/children', gate, (req, res) => {
+    const { from, to } = req.query;
+    if (!validDate(from) || !validDate(to) || to < from) throw bad('Période invalide.');
+    const out = [];
+    for (const c of db.prepare('SELECT id,name,color,parent_ids,shared_custody FROM children WHERE shared_custody=0 ORDER BY id').all()) {
+      const access = childAccess(req.user.id, c);
+      if (!access) continue;
+      let periods = db.prepare('SELECT * FROM leave_child_periods WHERE child_id=? AND start_date<=? AND end_date>=? ORDER BY start_date, id').all(c.id, to, from);
+      if (access === 'shared_only') periods = periods.filter((p) => p.impact === 'shared');
+      if (access === 'shared_only' && !periods.length) continue; // rien de partagé : l'enfant n'apparaît pas
+      out.push({ id: c.id, name: c.name, color: c.color, parent_ids: childHome(c).pids, can_edit: access === 'edit', periods: periods.map((p) => decodePeriod(p, access)) });
+    }
+    res.json(out);
+  });
+
+  api.post('/leaves/child-periods', gate, (req, res) => {
+    const { v, c } = readPeriod(req.body || {});
+    if (childAccess(req.user.id, c) !== 'edit') throw new HttpError(403, 'Seuls les parents de cet enfant et leur foyer peuvent renseigner sa garde.');
+    const r = db.prepare(`INSERT INTO leave_child_periods(child_id,kind,label,start_date,end_date,certainty,impact,note,created_by)
+      VALUES(?,?,?,?,?,?,?,?,?)`).run(v.child_id, v.kind, v.label, v.start_date, v.end_date, v.certainty, v.impact, v.note, req.user.id);
+    const row = db.prepare('SELECT * FROM leave_child_periods WHERE id=?').get(r.lastInsertRowid);
+    announcePeriod(req.user, row, c, 'created');
+    refreshAll();
+    res.json(decodePeriod(row, 'edit'));
+  });
+
+  api.put('/leaves/child-periods/:id', gate, (req, res) => {
+    const row = db.prepare('SELECT * FROM leave_child_periods WHERE id=?').get(Number(req.params.id));
+    const c = row && childRow(row.child_id);
+    const access = c && childAccess(req.user.id, c);
+    if (!row || !access || (access === 'shared_only' && row.impact !== 'shared')) throw new HttpError(404, 'Période introuvable.');
+    if (access !== 'edit') throw new HttpError(403, 'Seuls les parents de cet enfant et leur foyer peuvent la modifier.');
+    const b = { ...(req.body || {}) }; delete b.child_id;
+    const { v } = readPeriod(b, row);
+    db.prepare(`UPDATE leave_child_periods SET kind=?,label=?,start_date=?,end_date=?,certainty=?,impact=?,note=?,updated_at=datetime('now') WHERE id=?`)
+      .run(v.kind, v.label, v.start_date, v.end_date, v.certainty, v.impact, v.note, row.id);
+    const after = db.prepare('SELECT * FROM leave_child_periods WHERE id=?').get(row.id);
+    if (after.impact === 'shared') announcePeriod(req.user, after, c, 'updated');
+    else if (row.impact === 'shared') announcePeriod(req.user, row, c, 'deleted');
+    refreshAll();
+    res.json(decodePeriod(after, 'edit'));
+  });
+
+  api.delete('/leaves/child-periods/:id', gate, (req, res) => {
+    const row = db.prepare('SELECT * FROM leave_child_periods WHERE id=?').get(Number(req.params.id));
+    const c = row && childRow(row.child_id);
+    const access = c && childAccess(req.user.id, c);
+    if (!row || !access || (access === 'shared_only' && row.impact !== 'shared')) throw new HttpError(404, 'Période introuvable.');
+    if (access !== 'edit') throw new HttpError(403, 'Seuls les parents de cet enfant et leur foyer peuvent la supprimer.');
+    db.prepare('DELETE FROM leave_child_periods WHERE id=?').run(row.id);
+    announcePeriod(req.user, row, c, 'deleted');
+    refreshAll();
+    res.json({ ok: true });
+  });
+
+  // Tendance d'une année sur l'autre (dates du centre de loisirs connues tard) : recopie les périodes sans
+  // mode de garde d'une année sur la suivante, décalées de 52 semaines (même jour de la semaine), en « probable ».
+  api.post('/leaves/child-periods/copy-year', gate, (req, res) => {
+    const { child_id, from_year } = req.body || {};
+    const c = childRow(Number(child_id));
+    if (!c || c.shared_custody) throw bad('Enfant introuvable.');
+    if (childAccess(req.user.id, c) !== 'edit') throw new HttpError(403, 'Seuls les parents de cet enfant et leur foyer peuvent renseigner sa garde.');
+    const y = Number(from_year);
+    if (!Number.isInteger(y) || y < 2000 || y > 2100) throw bad('Année invalide.');
+    const src = db.prepare("SELECT * FROM leave_child_periods WHERE child_id=? AND kind='closure' AND start_date>=? AND start_date<=?").all(c.id, `${y}-01-01`, `${y}-12-31`);
+    const shift = (d) => { const t = new Date(parseD(d) + 364 * 86400000); return t.toISOString().slice(0, 10); };
+    const exists = db.prepare("SELECT 1 FROM leave_child_periods WHERE child_id=? AND kind='closure' AND start_date=? AND end_date=?");
+    const ins = db.prepare(`INSERT INTO leave_child_periods(child_id,kind,label,start_date,end_date,certainty,impact,note,created_by) VALUES(?,?,?,?,?,'probable',?,?,?)`);
+    let n = 0;
+    db.transaction(() => {
+      for (const p of src) {
+        const s2 = shift(p.start_date); const e2 = shift(p.end_date);
+        if (exists.get(c.id, s2, e2)) continue;
+        ins.run(c.id, 'closure', p.label, s2, e2, p.impact, p.note, req.user.id); n++;
+      }
+    })();
+    refreshAll();
+    res.json({ copied: n });
   });
 
   // Administration : état de la fonctionnalité, testeurs, notifications.
