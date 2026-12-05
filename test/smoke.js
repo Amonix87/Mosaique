@@ -110,6 +110,16 @@ async function testDateUtils() {
   assert.deepStrictEqual(nav.moveInOrder(['a', 'b', 'c'], 'c', -1), ['a', 'c', 'b']);
   assert.deepStrictEqual(nav.moveInOrder(['a', 'b', 'c'], 'a', -1), ['a', 'b', 'c'], 'déjà en tête : rien ne bouge');
   console.log('✔ Ordre des liens de navigation (fonctions pures) vérifié');
+  const F = await import('../public/js/feries.js');
+  assert.strictEqual(F.easterSunday(2027), '2027-03-28');
+  assert.strictEqual(F.easterSunday(2026), '2026-04-05');
+  assert.deepStrictEqual(F.publicHolidays(2027).filter((p) => /Ascension|Pentecôte|Pâques/.test(p.name)).map((p) => p.date), ['2027-03-29', '2027-05-06', '2027-05-17']);
+  assert.strictEqual(F.publicHolidays(2027).length, 11);
+  const lunVen = { work_days: [1, 2, 3, 4, 5], works_public_holidays: false };
+  const lunSamFeries = { work_days: [1, 2, 3, 4, 5, 6], works_public_holidays: true };
+  assert.strictEqual(F.workDaysIn('2027-05-03', '2027-05-09', lunVen), 4, 'semaine de l\'Ascension (jeudi férié, 8 mai un samedi) : 4 jours travaillés');
+  assert.strictEqual(F.workDaysIn('2027-05-03', '2027-05-09', lunSamFeries), 6, 'qui travaille le samedi et les fériés : 6');
+  console.log('✔ Jours fériés et jours travaillés vérifiés');
 }
 
 // Répartition d'une dépense (barre à curseurs, public/js/split.js) : quoi qu'on fasse, le total reste 100 %.
@@ -2032,6 +2042,28 @@ async function main() {
     const seenByCarla = (await carla.get('/api/leaves?from=2027-01-01&to=2027-12-31')).body.map((l) => l.id);
     assert.ok(seenByCarla.includes(lvPriv.id), 'la conjointe voit le congé masqué pour l\'autre parent');
     ok(await carla.put(`/api/leaves/${lvPriv.id}`, { note: 'Bretagne ?' }), 200, 'et peut le compléter');
+    // Le compagnon de Bob (Max), lecteur de l'enfant et dans un cercle avec Bob seulement : rattaché au foyer de Bob.
+    const maxInv = (await alice.post('/api/invites', { name: 'Max', circle_ids: [circle] })).body;
+    const max = new Client();
+    ok(await max.post(`/api/invites/${maxInv.token}/accept`, { email: 'max@ex.fr', password: 'motdepasse5' }));
+    const M = maxInv.user_id;
+    ok(await alice.post('/api/circles', { name: 'Foyer de Bob', member_ids: [B, M] }));
+    ok(await alice.put(`/api/children/${kidL}`, { viewer_ids: [M] }), 200, 'Max lecteur de Lou');
+    const people2 = (await alice.get('/api/leaves/people')).body;
+    assert.deepStrictEqual(people2.map((p) => [p.id, p.relation]), [[A, 'self'], [C, 'partner'], [B, 'other_parent'], [M, 'other_side']], 'le compagnon de l\'autre parent apparaît');
+    assert.ok(people2.find((p) => p.id === M).can_enter, 'Alice (parent) peut saisir pour lui');
+    assert.strictEqual((await bob.get('/api/leaves/people')).body.find((p) => p.id === M).relation, 'partner', 'pour Bob, Max est de son foyer');
+    const seenByMax = (await max.get('/api/leaves?from=2027-01-01&to=2027-12-31')).body.map((l) => l.id);
+    assert.ok(seenByMax.includes(lvA.id) && !seenByMax.includes(lvPriv.id), 'Max voit les congés visibles d\'Alice, pas le masqué');
+    assert.ok(seenByMax.includes(lvB.id), 'Max voit le congé (masqué pour l\'autre côté) de Bob : même foyer');
+    // Jours travaillés.
+    assert.deepStrictEqual(people2.find((p) => p.id === B).profile, { work_days: [1, 2, 3, 4, 5], works_public_holidays: false }, 'du lundi au vendredi par défaut');
+    ok(await alice.put(`/api/leaves/profile/${B}`, { work_days: [1, 2, 3, 4, 5, 6], works_public_holidays: true }), 200, 'Alice règle les jours de Bob');
+    assert.deepStrictEqual((await bob.get('/api/leaves/people')).body.find((p) => p.id === B).profile, { work_days: [1, 2, 3, 4, 5, 6], works_public_holidays: true });
+    ok(await max.put(`/api/leaves/profile/${A}`, { work_days: [1] }), 403, 'Max (beau-parent, pas parent désigné) ne peut pas régler ceux d\'Alice');
+    ok(await max.put(`/api/leaves/profile/${M}`, { work_days: [1, 2, 3] }), 200, 'mais il règle les siens');
+    ok(await bob.put(`/api/leaves/profile/${B}`, { work_days: [7] }), 400, 'jour invalide refusé');
+    ok(await alice.put(`/api/children/${kidL}`, { viewer_ids: [] }), 200);
     // Effacer ses données de test.
     const cleared = (await alice.post('/api/leaves/clear-mine')).body;
     assert.strictEqual(cleared.deleted, 4, 'les 4 congés saisis par Alice sont supprimés');
