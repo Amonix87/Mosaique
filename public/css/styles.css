@@ -530,3 +530,12 @@ dialog.viewer::backdrop { background: rgba(0, 0, 0, .6); }
 .lv-head.ferie small { color: var(--accent); font-weight: 700; }
 .field .lv-link-row select { width: auto; flex: 1 1 8rem; }
 .field .hint { margin: 0; font-weight: 400; }
+/* Congés, phase 2 : enfants hors garde partagée */
+.lv-cell.kid { height: 18px; margin: 2px 0; border-radius: 0; }
+button.lv-cell.kid { cursor: pointer; }
+:is(.lv-cell.kid, .kidsw).ok { background: #4FA35B; }
+:is(.lv-cell.kid, .kidsw).maybe { background: #F2B21A; }
+:is(.lv-cell.kid, .kidsw).gap { background: var(--danger); }
+:is(.lv-cell.kid, .kidsw).gap.probable { background: repeating-linear-gradient(135deg, var(--danger) 0 3px, color-mix(in srgb, var(--danger) 25%, var(--card)) 3px 6px); }
+:is(.lv-cell.kid, .kidsw).closure { background: repeating-linear-gradient(135deg, var(--ink-soft) 0 3px, transparent 3px 6px); }
+:is(.lv-cell.kid, .kidsw).sol { box-shadow: inset 0 -4px 0 #4FA35B; }

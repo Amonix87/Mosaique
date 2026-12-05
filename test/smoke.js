@@ -2063,6 +2063,31 @@ async function main() {
     ok(await max.put(`/api/leaves/profile/${A}`, { work_days: [1] }), 403, 'Max (beau-parent, pas parent désigné) ne peut pas régler ceux d\'Alice');
     ok(await max.put(`/api/leaves/profile/${M}`, { work_days: [1, 2, 3] }), 200, 'mais il règle les siens');
     ok(await bob.put(`/api/leaves/profile/${B}`, { work_days: [7] }), 400, 'jour invalide refusé');
+    // Phase 2 : enfant hors garde partagée d'Alice (Nino) — périodes sans mode de garde et impact sur la garde partagée.
+    const nino = (await alice.post('/api/children', { name: 'Nino', color: '#0f0f0f', parent_ids: [A], shared_custody: false })).body.id;
+    const Y = '?from=2027-01-01&to=2027-12-31';
+    ok(await alice.post('/api/leaves/child-periods', { child_id: nino, kind: 'closure', start_date: '2027-07-05', end_date: '2027-07-09' }), 400, 'l\'impact sur la garde partagée doit être choisi');
+    ok(await alice.post('/api/leaves/child-periods', { child_id: kidL, kind: 'closure', start_date: '2027-07-05', end_date: '2027-07-09', impact: 'private' }), 400, 'pas pour un enfant en garde partagée');
+    const pPriv = (await alice.post('/api/leaves/child-periods', { child_id: nino, kind: 'closure', label: 'Nounou en congé', start_date: '2027-07-05', end_date: '2027-07-09', impact: 'private' })).body;
+    const pShared = (await alice.post('/api/leaves/child-periods', { child_id: nino, kind: 'closure', label: 'Crèche fermée', start_date: '2027-08-02', end_date: '2027-08-06', impact: 'shared' })).body;
+    const carlaKid = (await carla.get(`/api/leaves/children${Y}`)).body.find((k) => k.id === nino);
+    assert.ok(carlaKid.can_edit && carlaKid.periods.length === 2, 'le foyer d\'Alice voit et modifie tout');
+    const bobKid = (await bob.get(`/api/leaves/children${Y}`)).body.find((k) => k.id === nino);
+    assert.ok(bobKid && !bobKid.can_edit, 'l\'autre foyer voit l\'enfant, en lecture');
+    assert.deepStrictEqual(bobKid.periods.map((x) => x.id), [pShared.id], 'seulement la période qui a un impact sur la garde partagée');
+    ok(await bob.put(`/api/leaves/child-periods/${pShared.id}`, { label: 'x' }), 403, 'l\'autre foyer ne modifie pas');
+    ok(await bob.put(`/api/leaves/child-periods/${pPriv.id}`, { label: 'x' }), 404, 'et la période privée n\'existe pas pour lui');
+    ok(await bob.post('/api/leaves/child-periods', { child_id: nino, kind: 'solution', start_date: '2027-08-02', end_date: '2027-08-06', impact: 'shared' }), 403);
+    assert.ok((await max.get(`/api/leaves/children${Y}`)).body.find((k) => k.id === nino).periods.length === 1, 'le foyer de Bob voit aussi la période partagée');
+    ok(await alice.put(`/api/leaves/child-periods/${pShared.id}`, { impact: 'private' }), 200, 'repassée en privé');
+    assert.ok(!(await bob.get(`/api/leaves/children${Y}`)).body.some((k) => k.id === nino), 'plus rien de partagé : l\'enfant n\'apparaît plus chez Bob');
+    // Tendance : recopier l'année précédente en « probable ».
+    ok(await alice.post('/api/leaves/child-periods', { child_id: nino, kind: 'closure', label: 'Centre fermé', start_date: '2026-08-10', end_date: '2026-08-14', impact: 'private' }));
+    assert.strictEqual((await alice.post('/api/leaves/child-periods/copy-year', { child_id: nino, from_year: 2026 })).body.copied, 1);
+    const copiedP = (await alice.get(`/api/leaves/children${Y}`)).body.find((k) => k.id === nino).periods.find((x) => x.label === 'Centre fermé');
+    assert.deepStrictEqual([copiedP.start_date, copiedP.end_date, copiedP.certainty], ['2027-08-09', '2027-08-13', 'probable'], 'mêmes jours de la semaine, en probable');
+    assert.strictEqual((await alice.post('/api/leaves/child-periods/copy-year', { child_id: nino, from_year: 2026 })).body.copied, 0, 'pas de doublon');
+    ok(await bob.post('/api/leaves/child-periods/copy-year', { child_id: nino, from_year: 2026 }), 403);
     ok(await alice.put(`/api/children/${kidL}`, { viewer_ids: [] }), 200);
     assert.ok(!(await bob.get('/api/leaves/people')).body.some((p) => p.id === M && p.relation === 'partner'), 'plus lecteur : plus rattaché');
     // Foyer déclaré par l'administrateur (ne sert qu'aux congés).
@@ -2079,6 +2104,7 @@ async function main() {
     // Effacer ses données de test.
     const cleared = (await alice.post('/api/leaves/clear-mine')).body;
     assert.strictEqual(cleared.deleted, 4, 'les 4 congés saisis par Alice sont supprimés');
+    assert.strictEqual(cleared.deleted_child_periods, 4, 'ainsi que ses périodes d\'enfants');
     assert.strictEqual((await carla.get('/api/leaves?from=2027-01-01&to=2027-12-31')).body.length, 0);
     ok(await alice.put('/api/settings/leaves', { mode: 'off' }), 200);
     ok(await bob.get('/api/leaves?from=2027-01-01&to=2027-12-31'), 404, 'désactivée à nouveau');
