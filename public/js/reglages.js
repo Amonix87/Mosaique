@@ -1,5 +1,7 @@
 import { h, icon, state, get, post, put, del, act, toast, copyText, confirmBox, pageHead, TILE_COLORS, applyMe, mount, append, publicOrigin, pushSubscriptionStatus, enablePush, disablePush, opt } from './core.js';
 import { installBlock, pushUnsupportedNode } from './install.js';
+import { splitNav, moveInOrder, TABBAR_SLOTS } from './nav.js';
+import { leavesAdminSection } from './conges.js';
 
 let integrationToken; // chargé à la demande (jeton sensible, jamais inclus dans /me)
 let pushStatus; // 'unsupported' | 'denied' | 'unsubscribed' | 'subscribed' | undefined (pas encore vérifié)
@@ -164,6 +166,34 @@ export async function reglages(root) {
       addonsList.map(addonCard));
   }
 
+  // Ordre des liens de navigation (barre du bas sur mobile, menu du haut sur ordinateur), propre à chacun.
+  function navOrderSection() {
+    const me = state.me.user;
+    const { all } = splitNav(state.settings, me.nav_order);
+    const paths = all.map((d) => d.path);
+    const save = (order) => act(async () => {
+      // Les pages désactivées pour l'instant gardent leur place mémorisée, au cas où elles reviendraient.
+      const hidden = (me.nav_order || []).filter((p) => !order.includes(p));
+      const next = order === null ? null : [...order, ...hidden];
+      await put('/me', { nav_order: next });
+      me.nav_order = next;
+      window.dispatchEvent(new Event('mq:nav'));
+      draw();
+    });
+    const rows = [];
+    all.forEach((d, i) => {
+      if (i === TABBAR_SLOTS) rows.push(h('li', { class: 'nav-order-sep' }, 'Dans « Plus »'));
+      rows.push(h('li', { class: 'nav-order-row' },
+        icon(d.icon, 18), h('span', { class: 'nav-order-label' }, d.label),
+        h('button', { class: 'icon-btn', type: 'button', 'aria-label': `Monter ${d.label}`, disabled: i === 0, onclick: () => save(moveInOrder(paths, d.path, -1)) }, icon('up', 18)),
+        h('button', { class: 'icon-btn', type: 'button', 'aria-label': `Descendre ${d.label}`, disabled: i === all.length - 1, onclick: () => save(moveInOrder(paths, d.path, 1)) }, icon('down', 18))));
+    });
+    return h('section', { class: 'card' }, h('h2', null, 'Ordre des liens'),
+      h('p', { class: 'muted' }, `Sur téléphone, les ${TABBAR_SLOTS} premiers s'affichent dans la barre en bas de l'écran, les autres dans « Plus ». Sur ordinateur, le menu du haut suit le même ordre. Ce réglage ne concerne que vous.`),
+      h('ul', { class: 'nav-order' }, rows),
+      me.nav_order ? h('div', { class: 'row end' }, h('button', { class: 'btn small', type: 'button', onclick: () => save(null) }, "Revenir à l'ordre par défaut")) : null);
+  }
+
   function draw() {
     const me = state.me.user;
     const sections = [];
@@ -201,6 +231,8 @@ export async function reglages(root) {
         h('button', { class: 'btn small', onclick: () => copyText(`${publicOrigin()}/presence/${me.ical_token}.json`) }, icon('copy', 14), ' Copier le lien')),
       !state.settings.public_url ? h('p', { class: 'hint', style: { marginTop: '.4rem' } }, "Adresse publique non configurée : les liens ci-dessus reprennent l'adresse depuis laquelle vous êtes connecté·e, qui peut ne pas fonctionner depuis l'extérieur. Un administrateur peut la renseigner plus bas dans cette page.") : null));
 
+    sections.push(navOrderSection());
+
     if (me.is_admin) {
       sections.push(h('h2', { class: 'admin-divider' }, icon('gear', 16), ' Administration'));
 
@@ -229,6 +261,8 @@ export async function reglages(root) {
       h('label', { class: 'field' }, h('span', { class: 'field-label' }, 'Heure du récapitulatif quotidien par e-mail'), h('select', { name: 'recap_hour' }, Array.from({ length: 24 }, (_, i) => h('option', { value: i, selected: i === state.settings.recap_hour }, `${String(i).padStart(2, '0')}h`)))),
       state.settings.pronote_enabled ? h('label', { class: 'field' }, h('span', { class: 'field-label' }, 'Heure du rappel du jeudi soir (réservations périscolaires de la semaine suivante)'), h('select', { name: 'reservation_recap_hour' }, Array.from({ length: 24 }, (_, i) => h('option', { value: i, selected: i === state.settings.reservation_recap_hour }, `${String(i).padStart(2, '0')}h`)))) : null,
       h('div', { class: 'row end' }, h('button', { class: 'btn primary', type: 'submit' }, 'Enregistrer')))));
+
+      sections.push(leavesAdminSection({ redraw: draw, refresh }));
 
       sections.push(h('section', { class: 'card' }, h('h2', null, 'Sauvegarde'),
         h('p', { class: 'muted' }, "Télécharge une archive .zip avec une copie de la base de données et de tous les fichiers envoyés (documents, photos du fil familial...). À faire de temps en temps et à ranger en lieu sûr, en complément d'une vraie sauvegarde du serveur."),

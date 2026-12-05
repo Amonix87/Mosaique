@@ -12,28 +12,19 @@ import { ecole } from './ecole.js';
 import { recettes, planificateur } from './recettes.js';
 import { aide } from './aide.js';
 import { startInstallPrompts } from './install.js';
+import { conges } from './conges.js';
+import { NAV_DEFS, splitNav, isEnabled } from './nav.js';
 
 const app = $('#app');
 
-const ROUTES = [
-  { path: 'accueil', label: 'Accueil', icon: 'home', view: accueil, hideFromNav: true },
-  { path: 'agenda', label: 'Agenda', icon: 'calendar', view: agenda },
-  { path: 'garde', label: 'Garde', icon: 'moon', view: garde },
-  { path: 'ecole', label: 'École', icon: 'school', view: ecole },
-  { path: 'taches', label: 'Tâches', icon: 'check', view: taches },
-  { path: 'courses', label: 'Courses', icon: 'cart', view: courses },
-  { path: 'recettes', label: 'Recettes', icon: 'recipe', view: recettes },
-  { path: 'repas', label: 'Repas', icon: 'meal', view: planificateur },
-  { path: 'budget', label: 'Budget', icon: 'euro', view: budget },
-  { path: 'documents', label: 'Documents', icon: 'doc', view: documents },
-  { path: 'contacts', label: 'Contacts', icon: 'book', view: contacts },
-  { path: 'fil', label: 'Fil familial', icon: 'image', view: fil },
-  { path: 'messages', label: 'Messages', icon: 'chat', view: chat },
-  { path: 'famille', label: 'Famille', icon: 'family', view: famille },
-  { path: 'aide', label: 'Aide', icon: 'help', view: aide },
-  { path: 'reglages', label: 'Réglages', icon: 'gear', view: reglages, hideFromNav: true },
-];
-const NAV_MAIN = ['accueil', 'agenda', 'garde', 'taches', 'budget'];
+// Pages de l'application : libellés, icônes et activation viennent de nav.js (partagé avec Réglages, où
+// chacun choisit l'ordre de ses liens) ; ici, seulement la vue à afficher pour chacune.
+const VIEWS = {
+  accueil, agenda, garde, conges, ecole, taches, courses, recettes, repas: planificateur, budget, documents, contacts,
+  fil, messages: chat, famille, aide, reglages,
+};
+const ROUTES = [...NAV_DEFS, { path: 'reglages', label: 'Réglages', icon: 'gear' }].map((d) => ({ ...d, view: VIEWS[d.path] }));
+const userNav = () => splitNav(state.settings, state.me && state.me.user.nav_order);
 
 let stream = null;
 
@@ -82,7 +73,7 @@ function navItem(r, activePath) {
 }
 
 function openMoreSheet() {
-  const items = navRoutes().filter((r) => !NAV_MAIN.includes(r.path));
+  const items = userNav().more;
   let close;
   const body = h('div', { class: 'more-grid' }, items.map((r) => h('a', {
     href: `#/${r.path}`, class: 'more-item', onclick: () => close(),
@@ -90,33 +81,34 @@ function openMoreSheet() {
   close = modal('Plus', body, { sheet: true });
 }
 
-function navRoutes() {
-  return ROUTES.filter((r) => !r.hideFromNav
-    && (r.path !== 'fil' || state.settings.fil_familial)
-    && (r.path !== 'messages' || state.settings.messages_enabled)
-    && (r.path !== 'courses' || state.settings.courses_enabled)
-    && (r.path !== 'ecole' || state.settings.pronote_enabled)
-    && (r.path !== 'recettes' || state.settings.recipes_enabled)
-    && (r.path !== 'repas' || state.settings.recipes_enabled));
-}
-
 function renderShell() {
   const path = currentPath();
   const header = h('header', { class: 'topbar' },
     h('div', { class: 'brand' }, h('img', { class: 'auth-mark small', src: '/icons/logo.svg', alt: 'Mosaïque' }), h('strong', null, state.settings.family_name)),
-    h('nav', { class: 'nav-desktop' }, navRoutes().map((r) => navItem(r, path))),
+    desktopNav(path),
     h('div', { class: 'row gap center' },
       notifBell(),
       h('button', { class: 'icon-btn', 'aria-label': 'Changer de thème', onclick: () => { toggleTheme(); router(); } }, icon(document.documentElement.dataset.theme === 'dark' ? 'sun' : 'moon', 20)),
       h('a', { href: '#/reglages', class: 'icon-btn', 'aria-label': 'Réglages' }, icon('gear', 20)),
       h('button', { class: 'icon-btn', 'aria-label': 'Se déconnecter', onclick: logout }, icon('logout', 20))));
   const main = h('main', { id: 'view' });
-  const tabbar = h('nav', { class: 'nav-mobile' }, [...ROUTES.filter((r) => NAV_MAIN.includes(r.path)), { path: 'more', label: 'Plus', icon: 'more' }].map((r) => (
-    r.path === 'more' ? h('button', { type: 'button', class: 'nav-item' + (!NAV_MAIN.includes(path) ? ' on' : ''), onclick: openMoreSheet }, icon('more', 22), h('span', null, 'Plus')) : navItem(r, path)
-  )));
-  mount(app, header, main, tabbar);
+  mount(app, header, main, mobileNav(path));
   return main;
 }
+
+const desktopNav = (path) => h('nav', { class: 'nav-desktop' }, userNav().desktop.map((r) => navItem(r, path)));
+function mobileNav(path) {
+  const { tabbar } = userNav();
+  const inTabbar = tabbar.some((r) => r.path === path);
+  return h('nav', { class: 'nav-mobile' }, tabbar.map((r) => navItem(r, path)),
+    h('button', { type: 'button', class: 'nav-item' + (!inTabbar ? ' on' : ''), onclick: openMoreSheet }, icon('more', 22), h('span', null, 'Plus')));
+}
+// L'ordre des liens vient d'être changé dans Réglages : on redessine les deux barres sans recharger la page.
+window.addEventListener('mq:nav', () => {
+  const path = currentPath();
+  const d = $('.nav-desktop'); if (d) d.replaceWith(desktopNav(path));
+  const m = $('.nav-mobile'); if (m) m.replaceWith(mobileNav(path));
+});
 
 function notifBell() {
   const btn = h('button', { class: 'icon-btn notif-btn', 'aria-label': 'Notifications' }, icon('bell', 20), state.unread ? h('span', { class: 'badge' }, state.unread > 9 ? '9+' : state.unread) : null);
@@ -160,12 +152,7 @@ async function router() {
   const [path, arg] = raw.split('/');
   if (path === 'rejoindre' && arg) { await joinScreen(app, arg, () => { location.hash = '#/accueil'; boot(); }); return; }
   const route = ROUTES.find((r) => r.path === path) || ROUTES[0];
-  const disabled = (route.path === 'fil' && !state.settings.fil_familial)
-    || (route.path === 'messages' && !state.settings.messages_enabled)
-    || (route.path === 'courses' && !state.settings.courses_enabled)
-    || (route.path === 'ecole' && !state.settings.pronote_enabled)
-    || (route.path === 'recettes' && !state.settings.recipes_enabled)
-    || (route.path === 'repas' && !state.settings.recipes_enabled);
+  const disabled = !isEnabled(route, state.settings);
   if (disabled) { location.hash = '#/accueil'; return; }
   const main = renderShell();
   try { await route.view(main); } catch (e) { mount(main, h('div', { class: 'card' }, h('p', null, 'Impossible de charger cette page : ', e.message))); }

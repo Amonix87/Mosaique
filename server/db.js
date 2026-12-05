@@ -421,6 +421,10 @@ if (!userCols.includes('claimed')) {
 if (!userCols.includes('homework_recap')) {
   db.exec('ALTER TABLE users ADD COLUMN homework_recap INTEGER NOT NULL DEFAULT 0');
 }
+// Ordre personnel des liens de navigation (JSON : liste d'identifiants de pages), NULL = ordre par défaut.
+if (!userCols.includes('nav_order')) {
+  db.exec('ALTER TABLE users ADD COLUMN nav_order TEXT');
+}
 const inviteCols = db.prepare("PRAGMA table_info(invites)").all().map((c) => c.name);
 if (!inviteCols.includes('user_id')) {
   db.exec('ALTER TABLE invites ADD COLUMN user_id INTEGER REFERENCES users(id) ON DELETE CASCADE');
