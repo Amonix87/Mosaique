@@ -2984,11 +2984,10 @@ function applyAddonResult({ reservations = [], invoices = [], reservationsWindow
   // Créneaux actuellement « ouverts » (voir extractOpenSlots dans eportail.js) : on garde juste la
   // trace qu'on les a vus un jour (INSERT OR IGNORE sur la contrainte unique), pour détecter la toute
   // première apparition d'un créneau de vacances — voir maybeSendHolidayNotices ci-dessous.
-  let newSlots = 0;
   for (const slot of openSlots) {
     const child = matchChildByName(slot.child);
     if (!child) continue;
-    newSlots += db.prepare('INSERT OR IGNORE INTO seen_open_slots(child_id, title, date) VALUES (?,?,?)').run(child.id, slot.title, slot.date).changes;
+    db.prepare('INSERT OR IGNORE INTO seen_open_slots(child_id, title, date) VALUES (?,?,?)').run(child.id, slot.title, slot.date);
   }
   // Un addon qui déclare la fenêtre de dates qu'il vient de couvrir (reservationsWindow) nous
   // permet de supprimer ce qui n'y figure plus — annulé depuis la dernière synchronisation, ou (cas
@@ -3008,8 +3007,10 @@ function applyAddonResult({ reservations = [], invoices = [], reservationsWindow
     const child = resolveImportChild(item);
     return upsertInvoice(circle ? circle.id : null, child ? child.id : null, item);
   });
-  // De nouveaux créneaux viennent d'apparaître : on prévient tout de suite, sans attendre le contrôle quotidien.
-  if (newSlots) { try { maybeSendHolidayNotices(true); } catch (e) { console.error('maybeSendHolidayNotices', e); } }
+  // Contrôle des vacances réservables après CHAQUE synchronisation (pas seulement quand un créneau est nouveau) :
+  // sans attendre le contrôle quotidien, et même si les créneaux avaient déjà été vus avant une mise à jour de
+  // l'appli. Sans risque de doublon : chaque période n'est signalée qu'une fois (table holiday_notices).
+  try { maybeSendHolidayNotices(true); } catch (e) { console.error('maybeSendHolidayNotices', e); }
   return { reservations: r, invoices: f };
 }
 async function runAddonSync(id) {
@@ -3357,6 +3358,8 @@ if (require.main === module) {
   dedupeAllReservations();
   backfillInvoiceDetails();
   app.listen(port, '0.0.0.0', () => console.log(`Mosaïque écoute sur le port ${port}`));
+  // Au démarrage (après une mise à jour par exemple) : rattrape tout de suite ce qui aurait déjà dû être signalé.
+  try { maybeSendHolidayNotices(true); } catch (e) { console.error('maybeSendHolidayNotices', e); }
   startAutoRefresh();
 }
 
