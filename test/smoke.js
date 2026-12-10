@@ -330,6 +330,26 @@ function testEportailHistoryParsing() {
   ]);
   assert.deepStrictEqual(openSlots, [{ child: 'Léopold', title: 'JOURNEE ALSH - 8h', date: '2026-10-30' }]);
 
+  // Notification « vacances réservables » : toutes les périodes à venir sont surveillées (Hiver ouvre bien avant
+  // la fin de Noël), l'été est exclu, et le message dit « de telle date à telle date ».
+  const HN = require('../server/holiday-notices.js');
+  const periods = [
+    { name: 'Toussaint', start: '2026-10-17', end: '2026-11-02', zones: ['B'] },
+    { name: 'Noël', start: '2026-12-19', end: '2027-01-04', zones: ['B'] },
+    { name: 'Hiver', start: '2027-02-20', end: '2027-03-08', zones: ['B'] },
+    { name: 'Hiver', start: '2027-02-13', end: '2027-03-01', zones: ['A'] },
+    { name: 'Été', start: '2027-07-03', end: '2027-09-01', zones: ['B'] },
+  ];
+  assert.deepStrictEqual(HN.upcomingPeriods(periods, 'B', '2026-12-10').map((p) => p.name), ['Noël', 'Hiver'], 'Noël ET Hiver, pas seulement la prochaine ; ni la Toussaint passée, ni l\'été, ni une autre zone');
+  assert.deepStrictEqual(HN.upcomingPeriods(periods, 'B', '2026-12-25').map((p) => p.name), ['Hiver'], 'Noël commencé : plus à venir');
+  assert.deepStrictEqual(HN.upcomingPeriods(periods, 'B', '2025-01-01'), [], 'au-delà de 400 jours : pas encore surveillé');
+  assert.strictEqual(HN.vacancesLabel('Hiver'), "Vacances d'hiver");
+  assert.strictEqual(HN.vacancesLabel('Noël'), 'Vacances de Noël');
+  assert.strictEqual(HN.vacancesLabel('Toussaint'), 'Vacances de la Toussaint');
+  assert.strictEqual(HN.vacancesLabel('Printemps'), 'Vacances de printemps');
+  assert.deepStrictEqual(HN.openWindow([{ title: 'JOURNEE ALSH - 8h', date: '2027-03-05' }, { title: 'JOURNEE ALSH - 8h', date: '2027-02-22' }, { title: 'GARDERIE SOIR', date: '2027-02-21' }]), { from: '2027-02-22', to: '2027-03-05' }, 'seul le centre de loisirs compte, première et dernière date ouvertes');
+  assert.strictEqual(HN.openWindow([{ title: 'GARDERIE SOIR', date: '2027-02-21' }]), null, 'sans centre de loisirs ouvert : rien à annoncer');
+
   console.log("✔ Analyse de l'historique des réservations e-portail (demandes/détail, créneaux ouverts) vérifiée");
 }
 

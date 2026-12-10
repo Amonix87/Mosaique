@@ -22,6 +22,7 @@ const multer = require('multer');
 const archiver = require('archiver');
 const { db, DATA_DIR, MEDIA_DIR } = require('./db');
 const { loadHolidays, startAutoRefresh } = require('./holidays');
+const holidayNotices = require('./holiday-notices');
 const mailer = require('./mailer');
 const push = require('./push');
 const oidc = require('./oidc');
@@ -2983,10 +2984,11 @@ function applyAddonResult({ reservations = [], invoices = [], reservationsWindow
   // Créneaux actuellement « ouverts » (voir extractOpenSlots dans eportail.js) : on garde juste la
   // trace qu'on les a vus un jour (INSERT OR IGNORE sur la contrainte unique), pour détecter la toute
   // première apparition d'un créneau de vacances — voir maybeSendHolidayNotices ci-dessous.
+  let newSlots = 0;
   for (const slot of openSlots) {
     const child = matchChildByName(slot.child);
     if (!child) continue;
-    db.prepare('INSERT OR IGNORE INTO seen_open_slots(child_id, title, date) VALUES (?,?,?)').run(child.id, slot.title, slot.date);
+    newSlots += db.prepare('INSERT OR IGNORE INTO seen_open_slots(child_id, title, date) VALUES (?,?,?)').run(child.id, slot.title, slot.date).changes;
   }
   // Un addon qui déclare la fenêtre de dates qu'il vient de couvrir (reservationsWindow) nous
   // permet de supprimer ce qui n'y figure plus — annulé depuis la dernière synchronisation, ou (cas
@@ -3006,6 +3008,8 @@ function applyAddonResult({ reservations = [], invoices = [], reservationsWindow
     const child = resolveImportChild(item);
     return upsertInvoice(circle ? circle.id : null, child ? child.id : null, item);
   });
+  // De nouveaux créneaux viennent d'apparaître : on prévient tout de suite, sans attendre le contrôle quotidien.
+  if (newSlots) { try { maybeSendHolidayNotices(true); } catch (e) { console.error('maybeSendHolidayNotices', e); } }
   return { reservations: r, invoices: f };
 }
 async function runAddonSync(id) {
@@ -3296,52 +3300,55 @@ function maybeSendReservationRecap() {
   setSetting('last_resa_recap_date', todayStr);
 }
 
-// Notification « vacances réservables » : détection RÉELLE (plus une estimation calendaire) — voir
+// Notification « vacances réservables » (pour TOUTES les périodes à venir, voir server/holiday-notices.js) : détection RÉELLE (plus une estimation calendaire) — voir
 // extractOpenSlots dans eportail.js et la table seen_open_slots. Avant que le portail n'ouvre une
 // période, aucun créneau ALSH n'apparaît pour ces dates (pas même « non réservé ») ; la toute première
 // fois qu'on en voit un, c'est que les réservations viennent de s'ouvrir. Vérifié une fois par jour
 // (pas la peine plus souvent : la synchronisation des addons qui alimente seen_open_slots tourne de
 // son côté, voir maybeSyncAddons). Un rappel est renvoyé une semaine après la détection si rien n'est
 // encore réservé, pour ne pas relancer pour rien.
-function maybeSendHolidayNotices() {
+function maybeSendHolidayNotices(force = false) {
   const todayStr = nowLocal().slice(0, 10);
-  if (getSetting('last_holiday_check_date', '') === todayStr) return;
+  if (!force && getSetting('last_holiday_check_date', '') === todayStr) return;
+  const allPeriods = loadHolidays();
   for (const child of trackedReservationChildren()) {
-    const next = loadHolidays().filter((p) => p.zones.includes(child.zone) && p.name !== 'Été' && p.start > todayStr)
-      .sort((a, b) => a.start.localeCompare(b.start))[0];
-    if (!next) continue;
-    const periodKey = `${next.name}-${next.start}`;
-    const sent = (stage) => db.prepare('SELECT * FROM holiday_notices WHERE child_id=? AND period_key=? AND stage=?').get(child.id, periodKey, stage);
-    const markSent = (stage) => db.prepare('INSERT OR IGNORE INTO holiday_notices(child_id,period_key,stage) VALUES(?,?,?)').run(child.id, periodKey, stage);
-    const when = `du ${frDate(next.start)} au ${frDate(addDays(next.end, -1))}`;
-    const detected = sent('detected');
-    if (!detected) {
-      const openSlots = db.prepare('SELECT title FROM seen_open_slots WHERE child_id=? AND date>=? AND date<?').all(child.id, next.start, next.end);
-      const opened = openSlots.some((r) => /alsh|loisirs|journee|journée/i.test(r.title));
-      if (opened) {
-        notify(childNotifyTargets(child.id), {
-          kind: 'reservation', title: `Vacances de ${next.name} : réservations ouvertes`,
-          body: `Les réservations pour les vacances de ${next.name} (${when}) viennent de s'ouvrir sur le portail — pensez à réserver cantine/garderie/ALSH pour ${child.name} si besoin.`,
-          link: '#/ecole',
-        });
-        markSent('detected');
-      }
-    } else if (!sent('reminded')) {
-      const reminderDate = addDays(detected.sent_at.slice(0, 10), 7);
-      if (todayStr >= reminderDate) {
-        const already = db.prepare('SELECT 1 FROM school_reservations WHERE child_id=? AND date>=? AND date<?').get(child.id, next.start, next.end);
-        if (!already) {
+    // Toutes les périodes à venir, pas seulement la prochaine : Hiver ouvre bien avant la fin de Noël.
+    for (const period of holidayNotices.upcomingPeriods(allPeriods, child.zone, todayStr)) {
+      const periodKey = `${period.name}-${period.start}`;
+      const sent = (stage) => db.prepare('SELECT * FROM holiday_notices WHERE child_id=? AND period_key=? AND stage=?').get(child.id, periodKey, stage);
+      const markSent = (stage) => db.prepare('INSERT OR IGNORE INTO holiday_notices(child_id,period_key,stage) VALUES(?,?,?)').run(child.id, periodKey, stage);
+      const label = holidayNotices.vacancesLabel(period.name);
+      const when = `du ${frDate(period.start)} au ${frDate(addDays(period.end, -1))}`;
+      const detected = sent('detected');
+      if (!detected) {
+        const slots = db.prepare('SELECT title, date FROM seen_open_slots WHERE child_id=? AND date>=? AND date<?').all(child.id, period.start, period.end);
+        const open = holidayNotices.openWindow(slots);
+        if (open) {
+          const openText = open.from === open.to ? `le ${frDate(open.from)}` : `du ${frDate(open.from)} au ${frDate(open.to)}`;
           notify(childNotifyTargets(child.id), {
-            kind: 'reservation', title: `Vacances de ${next.name} : rien n'est encore réservé`,
-            body: `Pour ${child.name}, rien n'est encore réservé pour les vacances de ${next.name} (${when}). Pensez-y si besoin.`,
+            kind: 'reservation', title: `${label} : réservations ouvertes`,
+            body: `Les réservations sont maintenant ouvertes sur le portail pour ${child.name}, ${openText} (${label.replace(/^Vacances/, 'vacances')} : ${when}). Pensez à réserver cantine/garderie/ALSH si besoin.`,
             link: '#/ecole',
           });
+          markSent('detected');
         }
-        markSent('reminded'); // qu'on ait relancé ou non : pas de 3e tentative pour cette période
+      } else if (!sent('reminded')) {
+        const reminderDate = addDays(detected.sent_at.slice(0, 10), 7);
+        if (todayStr >= reminderDate) {
+          const already = db.prepare('SELECT 1 FROM school_reservations WHERE child_id=? AND date>=? AND date<?').get(child.id, period.start, period.end);
+          if (!already) {
+            notify(childNotifyTargets(child.id), {
+              kind: 'reservation', title: `${label} : rien n'est encore réservé`,
+              body: `Pour ${child.name}, rien n'est encore réservé pour les ${label.replace(/^Vacances/, 'vacances')} (${when}). Pensez-y si besoin.`,
+              link: '#/ecole',
+            });
+          }
+          markSent('reminded'); // qu'on ait relancé ou non : pas de 3e tentative pour cette période
+        }
       }
     }
   }
-  setSetting('last_holiday_check_date', todayStr);
+  if (!force) setSetting('last_holiday_check_date', todayStr);
 }
 
 if (require.main === module) {

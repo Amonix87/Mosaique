@@ -316,7 +316,12 @@ Le **mercredi matin** et le **mercredi après-midi** sont reconnus (un mercredi 
 Pour les prochaines vacances (ALSH), Mosaïque détecte réellement l'ouverture des réservations plutôt
 que de l'estimer : avant l'ouverture, le portail n'affiche absolument rien pour ces dates (pas même un
 créneau non réservé) ; dès qu'un créneau ALSH apparaît pour une date de vacances surveillée, une
-notification part aussitôt. Cette vérification tourne une fois par jour ; une seconde notification
+notification part aussitôt (par exemple « Vacances d'hiver : réservations ouvertes », avec les dates
+réellement ouvertes sur le portail, de telle date à telle date, puis la période de vacances).
+**Toutes les périodes à venir** sont surveillées (dans l'année qui vient, hors été), pas seulement la
+prochaine : les réservations d'Hiver ouvrent bien avant la fin de Noël. La détection se fait à chaque
+synchronisation de l'e-portail (environ une fois par heure) dès qu'un nouveau créneau apparaît, et le
+contrôle quotidien sert de filet de sécurité. Une seconde notification
 arrive une semaine après la première si rien n'a encore été réservé pour cette période, pour ne pas
 rater la fenêtre. L'heure du récapitulatif du jeudi soir se règle dans Famille → Réglages, et n'apparaît
 que si l'intégration e-portail est activée.
