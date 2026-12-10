@@ -327,8 +327,13 @@ function testEportailHistoryParsing() {
     { individu: 'Léopold', title: 'JOURNEE ALSH - 8h', start: '2026-10-30T07:30:00+01:00', isOuvert: true },
     { individu: 'Léopold', title: 'REPAS', start: '2026-11-13T12:00:00+01:00', isOuvert: null }, // déjà réservé : pas "ouvert"
     { individu: '', title: 'GARDERIE SOIR', start: '2026-10-30T16:30:00+01:00', isOuvert: true }, // sans enfant : écarté
+    { individu: 'Léopold', title: 'JOURNEE ALSH - 8h', start: '2026-10-30T07:30:00+01:00', isOuvert: true }, // doublon (fenêtres qui se chevauchent) : une seule fois
+    { individu: 'Léopold', title: 'JOURNEE ALSH - 8h', start: '2027-03-01T07:30:00+01:00', etatPresence: 'LISTEATTENTE_OK', isOuvert: null }, // ALSH déjà demandé : la période reste « ouverte »
   ]);
-  assert.deepStrictEqual(openSlots, [{ child: 'Léopold', title: 'JOURNEE ALSH - 8h', date: '2026-10-30' }]);
+  assert.deepStrictEqual(openSlots, [
+    { child: 'Léopold', title: 'JOURNEE ALSH - 8h', date: '2026-10-30' },
+    { child: 'Léopold', title: 'JOURNEE ALSH - 8h', date: '2027-03-01' },
+  ]);
 
   // Notification « vacances réservables » : toutes les périodes à venir sont surveillées (Hiver ouvre bien avant
   // la fin de Noël), l'été est exclu, et le message dit « de telle date à telle date ».
@@ -1664,6 +1669,47 @@ async function main() {
       ok(await alice.put('/api/custody/handovers', { child_id: kid1, date: D14, location: null, time: null }), 200);
       ok(await alice.put('/api/custody', { date_from: D13, date_to: D14, child_ids: [kid1], parent_id: null }), 200);
       ok(await alice.put(`/api/children/${kid1}`, { handover_time: '' }), 200);
+    }
+    // Balayage des fenêtres lointaines du planning (e-portail) : le portail ne renvoie que ~6 semaines autour de
+    // « defaultDate » ; l'addon rejoue le formulaire du calendrier avec d'autres dates pour voir l'ouverture des
+    // vacances bien avant. Faux portail : un créneau ALSH apparaît seulement si defaultDate est proche de lui.
+    {
+      const eportailMod = require('../server/addons/eportail.js');
+      const posts = [];
+      const eventsFor = (d) => {
+        const out = [];
+        // Hiver 2027 visible depuis une fenêtre commençant jusqu'à 40 jours avant ; fin de scolarité au-delà de sept. 2027 : plus rien.
+        const target = new Date('2027-02-23T12:00:00').getTime();
+        const delta = (target - d.getTime()) / 86400000;
+        if (delta >= -2 && delta <= 40) out.push({ individu: 'Léo', title: 'JOURNEE ALSH - 8h', start: '2027-02-23T07:30:00', isOuvert: true });
+        if (d.getFullYear() < 2028) out.push({ individu: 'Léo', title: 'REPAS', start: `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}T12:00:00`, isOuvert: true });
+        return out;
+      };
+      const page = (evs) => `<html><form action="/Commune/activites/planning" method="post"><input type="hidden" name="_csrf" value="tok"><input type="hidden" name="defaultView" value="fiveDayGrid"><input type="hidden" name="defaultDate" value="1/01/2026"><input type="hidden" name="_individuMap[1].checked" value="false"><input type="checkbox" name="individuMap[1].checked" checked><input type="checkbox" name="activiteMap[9].checked"></form><script>function getEventsList() { var events = []; ${evs.map((e) => `events.push(${JSON.stringify(e)});`).join(' ')} return events; }</script></html>`;
+      const fake = http.createServer((q, r) => {
+        let body = '';
+        q.on('data', (c) => { body += c; });
+        q.on('end', () => {
+          if (q.method === 'POST') {
+            const f = new URLSearchParams(body); posts.push({ f, csrf: q.headers['x-csrf-token'] });
+            const [dd, mm, yy] = f.get('defaultDate').split('/').map(Number);
+            r.end(page(eventsFor(new Date(yy, mm - 1, dd, 12))));
+          } else r.end(page(eventsFor(new Date())));
+        });
+      });
+      await new Promise((r) => fake.listen(0, '127.0.0.1', r));
+      const base = `http://127.0.0.1:${fake.address().port}/Commune`;
+      const cl = eportailMod._makeClient();
+      const first = await cl.request(`${base}/activites/planning`);
+      const fields = eportailMod._planningFormFields(first.body, base);
+      assert.ok(fields && fields.action === `${base}/activites/planning`, 'formulaire du calendrier retrouvé');
+      assert.strictEqual(fields.params.get('defaultView'), 'fiveDayGrid');
+      assert.ok(fields.params.has('individuMap[1].checked') && !fields.params.has('activiteMap[9].checked'), 'cases cochées conservées, décochées ignorées');
+      const ahead = await eportailMod._fetchAheadEvents(cl, base, first.body, 0);
+      assert.ok(posts.length >= 10 && posts.every((p) => p.csrf === 'tok' && p.f.get('_csrf') === 'tok'), 'le jeton CSRF accompagne chaque demande');
+      assert.ok(ahead.some((e) => e.title.includes('ALSH') && e.start.startsWith('2027-02-23')), "le créneau ALSH d'hiver est vu depuis une fenêtre lointaine");
+      assert.ok(new Set(posts.map((p) => p.f.get('defaultDate'))).size === posts.length, 'une date différente à chaque requête');
+      fake.close();
     }
     // Téléchargement du PDF depuis le portail : le lien redirige vers un stockage externe, qui ne doit
     // JAMAIS recevoir le cookie de session du portail ; le contenu n'est accepté que s'il s'agit d'un PDF.

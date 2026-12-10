@@ -31,6 +31,8 @@ module.exports = {
     // réelle du moment où une période (vacances/ALSH) devient réservable : voir extractOpenSlots et
     // maybeSendHolidayNotices dans server/index.js. N'a de sens que si votre portail distingue, pour
     // un même créneau, « pas encore visible » (absence totale) de « visible, pas encore réservé ».
+    // L'addon e-portail balaie aussi des fenêtres lointaines du planning (formulaire defaultDate) : sans
+    // cela, l'ouverture des vacances ne serait vue que quelques semaines avant leur début.
     // Second argument facultatif : { needsInvoiceFile(facture) } dit si le PDF de cette facture manque
     // encore dans Mosaïque. Un addon qui sait télécharger les PDF le fait pour celles-là seulement et
     // joint le contenu à la facture (Buffer dans `file_data`) : Mosaïque le range dans Documents et le

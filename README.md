@@ -320,8 +320,11 @@ notification part aussitôt (par exemple « Vacances d'hiver : réservations ouv
 réellement ouvertes sur le portail, de telle date à telle date, puis la période de vacances).
 **Toutes les périodes à venir** sont surveillées (dans l'année qui vient, **été compris**, surveillé séparément pour juillet et pour août puisque le centre n'ouvre pas forcément les deux en même temps), pas seulement la
 prochaine : les réservations d'Hiver ouvrent bien avant la fin de Noël. La détection se fait à chaque
-synchronisation de l'e-portail (environ une fois par heure) dès qu'un nouveau créneau apparaît, et le
-contrôle quotidien sert de filet de sécurité. Une seconde notification
+synchronisation de l'e-portail (environ une fois par heure), et le contrôle quotidien sert de filet de
+sécurité. La page de planning du portail ne montre qu'environ six semaines autour de la date affichée :
+pour voir l'ouverture des vacances bien avant, la synchronisation rejoue, en simple consultation, le
+filtre du calendrier avec des dates de plus en plus lointaines (jusqu'à environ un an, tous les 28 jours),
+sans jamais créer ni modifier de réservation sur le portail. Une seconde notification
 arrive une semaine après la première si rien n'a encore été réservé pour cette période, pour ne pas
 rater la fenêtre. L'heure du récapitulatif du jeudi soir se règle dans Famille → Réglages, et n'apparaît
 que si l'intégration e-portail est activée.

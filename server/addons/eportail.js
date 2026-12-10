@@ -127,9 +127,9 @@ function extractFunctionSource(html, name) {
   return depth === 0 ? html.slice(start.index, i) : null;
 }
 
-async function fetchReservations(client, baseUrl) {
-  const res = await client.request(`${baseUrl}/activites/planning`);
-  const src = extractFunctionSource(res.body, 'getEventsList');
+// Exécute le getEventsList() embarqué dans le HTML d'une page de planning (voir ci-dessus).
+function parseEventsList(html) {
+  const src = extractFunctionSource(html, 'getEventsList');
   if (!src) {
     throw new Error("Fonction getEventsList() introuvable sur /activites/planning — la page a changé de structure (voir server/addons/README.md).");
   }
@@ -141,6 +141,62 @@ async function fetchReservations(client, baseUrl) {
     throw new Error(`Le contenu de getEventsList() n'a pas pu être exécuté : ${e.message}`);
   }
   return Array.isArray(raw) ? raw : [];
+}
+
+async function fetchReservations(client, baseUrl) {
+  const res = await client.request(`${baseUrl}/activites/planning`);
+  return { events: parseEventsList(res.body), html: res.body };
+}
+
+/* Fenêtres plus lointaines. La page /activites/planning ne contient que ~6 semaines autour de la date
+   affichée (formulaire « defaultDate », celui qu'utilise le calendrier du portail quand on navigue de
+   semaine en semaine) — mais le portail ouvre les vacances (hiver, printemps, été…) bien plus tôt que
+   ça. Sans regarder plus loin, on ne verrait l'ouverture que quelques semaines avant les vacances,
+   donc très tard. On rejoue donc le formulaire de filtre du calendrier avec une autre date : c'est
+   une simple consultation (aucune réservation n'est créée ni modifiée). */
+const AHEAD_STEP_DAYS = 28;
+const AHEAD_MAX_DAYS = 400;
+const AHEAD_PAUSE_MS = 300;
+
+function planningFormFields(html, baseUrl) {
+  const $ = cheerio.load(html);
+  const form = $('form').filter((_, f) => /\/activites\/planning\/?$/.test(($(f).attr('action') || '').split('?')[0])).first();
+  if (!form.length) return null;
+  const params = new URLSearchParams();
+  form.find('input[name]').each((_, el) => {
+    const type = ($(el).attr('type') || 'text').toLowerCase();
+    if ((type === 'checkbox' || type === 'radio') && $(el).attr('checked') === undefined) return;
+    params.append($(el).attr('name'), $(el).attr('value') || '');
+  });
+  if (!params.has('defaultDate')) return null;
+  return { action: new URL(form.attr('action'), `${baseUrl}/activites/planning`).toString(), params };
+}
+
+const frFormDate = (d) => `${d.getDate()}/${String(d.getMonth() + 1).padStart(2, '0')}/${d.getFullYear()}`;
+
+async function fetchAheadEvents(client, baseUrl, firstHtml, sleepMs = AHEAD_PAUSE_MS) {
+  const base = planningFormFields(firstHtml, baseUrl);
+  if (!base) throw new Error("Formulaire du calendrier introuvable sur /activites/planning (le portail a peut-être changé).");
+  const csrf = base.params.get('_csrf') || '';
+  const today = new Date(); today.setHours(12, 0, 0, 0);
+  const events = [];
+  for (let offset = AHEAD_STEP_DAYS; offset <= AHEAD_MAX_DAYS; offset += AHEAD_STEP_DAYS) {
+    const day = new Date(today); day.setDate(day.getDate() + offset);
+    const params = new URLSearchParams(base.params);
+    params.set('defaultDate', frFormDate(day));
+    const res = await client.request(base.action, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded', ...(csrf ? { 'X-CSRF-TOKEN': csrf } : {}) },
+      body: params.toString(),
+    });
+    if (res.status !== 200) throw new Error(`le portail a répondu ${res.status}`);
+    const list = parseEventsList(res.body);
+    // Fin de l'année scolaire du portail : plus rien au-delà, inutile de continuer à demander.
+    if (!list.length) break;
+    events.push(...list);
+    await sleep(sleepMs);
+  }
+  return events;
 }
 
 // La page de planning liste TOUTES les activités auxquelles l'enfant est inscrit pour chaque
@@ -179,12 +235,25 @@ function normalizeReservation(e) {
 // tous les créneaux actuellement "ouverts", pour que le serveur se souvienne de ceux déjà aperçus
 // (table seen_open_slots) — la première apparition d'un créneau ALSH pour une date de vacances donnée
 // EST l'ouverture des réservations pour cette période.
+// Créneaux de centre de loisirs (ALSH) : visibles sur le portail ⇒ les réservations sont ouvertes pour
+// ces dates, même si l'enfant a déjà une demande dessus (liste d'attente, réservé…) et que le créneau
+// n'est donc plus « ouvert » au sens strict. Sinon, quelqu'un qui réserve avant que Mosaïque n'ait
+// vu l'ouverture ferait disparaître la période de la notification.
+const ALSH_EVENT = /alsh|loisirs|journ[ée]e/i;
 function extractOpenSlots(events) {
-  return events.filter((e) => e.isOuvert === true).map((e) => ({
-    child: String(e.individu || e.individuNom || '').trim(),
-    title: String(e.title || e.libelle || '').trim(),
-    date: String(e.start || '').slice(0, 10),
-  })).filter((s) => s.child && s.title && s.date);
+  const seen = new Set();
+  const out = [];
+  for (const e of events) {
+    const title = String(e.title || e.libelle || '').trim();
+    if (!(e.isOuvert === true || ALSH_EVENT.test(title))) continue;
+    const slot = { child: String(e.individu || e.individuNom || '').trim(), title, date: String(e.start || '').slice(0, 10) };
+    if (!slot.child || !slot.title || !slot.date) continue;
+    const key = `${slot.child}|${slot.title}|${slot.date}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(slot);
+  }
+  return out;
 }
 
 function windowBounds() {
@@ -401,10 +470,15 @@ module.exports = {
     }
     const client = makeClient();
     await login(client, baseUrl, config.username, config.password);
-    const rawEvents = await fetchReservations(client, baseUrl);
+    const { events: rawEvents, html: planningHtml } = await fetchReservations(client, baseUrl);
     const reservations = rawEvents.filter(isReserved).map(normalizeReservation)
       .filter((r) => r.child && r.date && withinWindow(r.date));
-    const openSlots = extractOpenSlots(rawEvents);
+    // Créneaux « ouverts » : fenêtre par défaut + fenêtres lointaines (hiver, printemps, été…). Si le
+    // balayage lointain échoue, on garde au moins la fenêtre par défaut plutôt que de tout perdre.
+    let aheadEvents = [];
+    try { aheadEvents = await fetchAheadEvents(client, baseUrl, planningHtml); }
+    catch (e) { console.warn(`[e-portail] créneaux lointains non lus (${e.message})`); }
+    const openSlots = extractOpenSlots([...rawEvents, ...aheadEvents]);
     const invoices = (await fetchInvoices(client, baseUrl, config.circle)).filter((i) => i.date && i.number && i.amount != null);
     if (typeof ctx.needsInvoiceFile === 'function') {
       let done = 0;
@@ -432,6 +506,8 @@ module.exports = {
   _parseDemandeDetail: parseDemandeDetail,
   _childGivenNameFromLegend: childGivenNameFromLegend,
   _extractOpenSlots: extractOpenSlots,
+  _planningFormFields: planningFormFields,
+  _fetchAheadEvents: fetchAheadEvents,
   _makeClient: makeClient,
   _fetchInvoiceFile: fetchInvoiceFile,
 };
