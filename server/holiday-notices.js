@@ -4,13 +4,32 @@
 
 // Toutes les périodes de vacances à venir pour une zone — pas seulement la prochaine : les réservations
 // d'une période (Hiver) ouvrent bien avant que la précédente (Noël) ne commence, et c'est à ce moment-là
-// qu'on veut prévenir. L'été est exclu (il a son propre fonctionnement), et on ne regarde pas au-delà
-// d'un an.
+// qu'on veut prévenir. L'été est inclus, découpé en juillet et août. On ne regarde pas au-delà d'un an.
 function upcomingPeriods(periods, zone, todayStr, maxDays = 400) {
   const limit = new Date(Date.parse(`${todayStr}T00:00:00Z`) + maxDays * 86400000).toISOString().slice(0, 10);
-  return periods
-    .filter((p) => p.zones.includes(zone) && p.name !== 'Été' && p.start > todayStr && p.start <= limit)
-    .sort((a, b) => a.start.localeCompare(b.start));
+  const out = [];
+  for (const p of periods) {
+    if (!p.zones.includes(zone) || p.start <= todayStr || p.start > limit) continue;
+    if (p.name === 'Été') out.push(...summerParts(p)); else out.push(p);
+  }
+  return out.sort((a, b) => a.start.localeCompare(b.start));
+}
+
+// L'été dure deux mois et le centre de loisirs n'ouvre pas forcément tout d'un coup : on le surveille mois par
+// mois (« Été (juillet) », « Été (août) »), pour prévenir aussi quand août ouvre après juillet. La fin de
+// période est exclusive, comme dans le calendrier des vacances.
+const MONTHS = ['janvier', 'février', 'mars', 'avril', 'mai', 'juin', 'juillet', 'août', 'septembre', 'octobre', 'novembre', 'décembre'];
+function summerParts(p) {
+  const parts = [];
+  let start = p.start;
+  while (start < p.end) {
+    const [y, m] = start.split('-').map(Number);
+    const nextMonth = m === 12 ? `${y + 1}-01-01` : `${y}-${String(m + 1).padStart(2, '0')}-01`;
+    const end = nextMonth < p.end ? nextMonth : p.end;
+    parts.push({ ...p, name: `Été (${MONTHS[m - 1]})`, start, end });
+    start = end;
+  }
+  return parts;
 }
 
 // « Vacances de Noël », « Vacances d'hiver », « Vacances de la Toussaint », « Vacances de printemps ».

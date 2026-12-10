@@ -318,7 +318,7 @@ que de l'estimer : avant l'ouverture, le portail n'affiche absolument rien pour 
 créneau non réservé) ; dès qu'un créneau ALSH apparaît pour une date de vacances surveillée, une
 notification part aussitôt (par exemple « Vacances d'hiver : réservations ouvertes », avec les dates
 réellement ouvertes sur le portail, de telle date à telle date, puis la période de vacances).
-**Toutes les périodes à venir** sont surveillées (dans l'année qui vient, hors été), pas seulement la
+**Toutes les périodes à venir** sont surveillées (dans l'année qui vient, **été compris**, surveillé séparément pour juillet et pour août puisque le centre n'ouvre pas forcément les deux en même temps), pas seulement la
 prochaine : les réservations d'Hiver ouvrent bien avant la fin de Noël. La détection se fait à chaque
 synchronisation de l'e-portail (environ une fois par heure) dès qu'un nouveau créneau apparaît, et le
 contrôle quotidien sert de filet de sécurité. Une seconde notification

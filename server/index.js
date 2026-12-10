@@ -3327,7 +3327,7 @@ function maybeSendHolidayNotices(force = false) {
           const openText = open.from === open.to ? `le ${frDate(open.from)}` : `du ${frDate(open.from)} au ${frDate(open.to)}`;
           notify(childNotifyTargets(child.id), {
             kind: 'reservation', title: `${label} : réservations ouvertes`,
-            body: `Les réservations sont maintenant ouvertes sur le portail pour ${child.name}, ${openText} (${label.replace(/^Vacances/, 'vacances')} : ${when}). Pensez à réserver cantine/garderie/ALSH si besoin.`,
+            body: `Les réservations sont maintenant ouvertes sur le portail pour ${child.name}, ${openText}. ${label}, ${when}. Pensez à réserver cantine/garderie/ALSH si besoin.`,
             link: '#/ecole',
           });
           markSent('detected');

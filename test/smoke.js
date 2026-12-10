@@ -340,8 +340,11 @@ function testEportailHistoryParsing() {
     { name: 'Hiver', start: '2027-02-13', end: '2027-03-01', zones: ['A'] },
     { name: 'Été', start: '2027-07-03', end: '2027-09-01', zones: ['B'] },
   ];
-  assert.deepStrictEqual(HN.upcomingPeriods(periods, 'B', '2026-12-10').map((p) => p.name), ['Noël', 'Hiver'], 'Noël ET Hiver, pas seulement la prochaine ; ni la Toussaint passée, ni l\'été, ni une autre zone');
-  assert.deepStrictEqual(HN.upcomingPeriods(periods, 'B', '2026-12-25').map((p) => p.name), ['Hiver'], 'Noël commencé : plus à venir');
+  assert.deepStrictEqual(HN.upcomingPeriods(periods, 'B', '2026-12-10').map((p) => p.name), ['Noël', 'Hiver', 'Été (juillet)', 'Été (août)'], 'Noël ET Hiver ET l\'été (juillet et août séparés), pas seulement la prochaine ; ni la Toussaint passée, ni une autre zone');
+  const ete = HN.upcomingPeriods(periods, 'B', '2026-12-10').filter((p) => p.name.startsWith('Été'));
+  assert.deepStrictEqual(ete.map((p) => [p.start, p.end]), [['2027-07-03', '2027-08-01'], ['2027-08-01', '2027-09-01']], 'été coupé au 1er août, fin exclusive conservée');
+  assert.strictEqual(HN.vacancesLabel('Été (août)'), "Vacances d'été (août)");
+  assert.deepStrictEqual(HN.upcomingPeriods(periods, 'B', '2026-12-25').map((p) => p.name), ['Hiver', 'Été (juillet)', 'Été (août)'], 'Noël commencé : plus à venir');
   assert.deepStrictEqual(HN.upcomingPeriods(periods, 'B', '2025-01-01'), [], 'au-delà de 400 jours : pas encore surveillé');
   assert.strictEqual(HN.vacancesLabel('Hiver'), "Vacances d'hiver");
   assert.strictEqual(HN.vacancesLabel('Noël'), 'Vacances de Noël');
