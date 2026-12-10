@@ -49,4 +49,15 @@ function openWindow(slots) {
   return dates.length ? { from: dates[0], to: dates[dates.length - 1] } : null;
 }
 
-module.exports = { upcomingPeriods, vacancesLabel, openWindow, ALSH_TITLE };
+// Portion d'une période de vacances (fin exclusive) couverte par les périodes réservables annoncées par le
+// portail ([{from,to}], fins incluses) : « de telle date à telle date ». null si aucune ne la touche.
+function reservableWithin(windows, period) {
+  const lastDay = new Date(Date.parse(`${period.end}T00:00:00Z`) - 86400000).toISOString().slice(0, 10);
+  const hits = (windows || []).filter((w) => w.from <= lastDay && w.to >= period.start);
+  if (!hits.length) return null;
+  const from = hits.map((w) => (w.from > period.start ? w.from : period.start)).sort()[0];
+  const to = hits.map((w) => (w.to < lastDay ? w.to : lastDay)).sort().pop();
+  return { from, to };
+}
+
+module.exports = { upcomingPeriods, vacancesLabel, openWindow, reservableWithin, ALSH_TITLE };

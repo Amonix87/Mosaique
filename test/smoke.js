@@ -327,13 +327,18 @@ function testEportailHistoryParsing() {
     { individu: 'Léopold', title: 'JOURNEE ALSH - 8h', start: '2026-10-30T07:30:00+01:00', isOuvert: true },
     { individu: 'Léopold', title: 'REPAS', start: '2026-11-13T12:00:00+01:00', isOuvert: null }, // déjà réservé : pas "ouvert"
     { individu: '', title: 'GARDERIE SOIR', start: '2026-10-30T16:30:00+01:00', isOuvert: true }, // sans enfant : écarté
-    { individu: 'Léopold', title: 'JOURNEE ALSH - 8h', start: '2026-10-30T07:30:00+01:00', isOuvert: true }, // doublon (fenêtres qui se chevauchent) : une seule fois
-    { individu: 'Léopold', title: 'JOURNEE ALSH - 8h', start: '2027-03-01T07:30:00+01:00', etatPresence: 'LISTEATTENTE_OK', isOuvert: null }, // ALSH déjà demandé : la période reste « ouverte »
   ]);
-  assert.deepStrictEqual(openSlots, [
-    { child: 'Léopold', title: 'JOURNEE ALSH - 8h', date: '2026-10-30' },
-    { child: 'Léopold', title: 'JOURNEE ALSH - 8h', date: '2027-03-01' },
-  ]);
+  assert.deepStrictEqual(openSlots, [{ child: 'Léopold', title: 'JOURNEE ALSH - 8h', date: '2026-10-30' }]);
+
+  // Période réellement réservable : seule trace fiable = le commentaire du refus automatique du portail.
+  const { _extractReservableWindows } = require('../server/addons/eportail.js');
+  const refus = 'Refus auto: la date demandée est en dehors de la période réservable (du 22-02-2027 au 05-03-2027)';
+  assert.deepStrictEqual(_extractReservableWindows([
+    { title: 'JOURNEE ALSH - 8h', start: '2027-04-23T07:30:00+02:00', commentaire: refus },
+    { title: 'JOURNEE ALSH - 8h', start: '2027-07-05T07:30:00+02:00', commentaire: refus }, // même période : une seule fois
+    { title: 'JOURNEE ALSH - 8h', start: '2027-04-26T07:30:00+02:00', commentaire: '' },
+    { title: 'REPAS', start: '2027-04-26T12:00:00+02:00' },
+  ]), [{ from: '2027-02-22', to: '2027-03-05' }], 'la période annoncée dans un refus auto est lue, sans doublon');
 
   // Notification « vacances réservables » : toutes les périodes à venir sont surveillées (Hiver ouvre bien avant
   // la fin de Noël), l'été est exclu, et le message dit « de telle date à telle date ».
@@ -357,6 +362,10 @@ function testEportailHistoryParsing() {
   assert.strictEqual(HN.vacancesLabel('Printemps'), 'Vacances de printemps');
   assert.deepStrictEqual(HN.openWindow([{ title: 'JOURNEE ALSH - 8h', date: '2027-03-05' }, { title: 'JOURNEE ALSH - 8h', date: '2027-02-22' }, { title: 'GARDERIE SOIR', date: '2027-02-21' }]), { from: '2027-02-22', to: '2027-03-05' }, 'seul le centre de loisirs compte, première et dernière date ouvertes');
   assert.strictEqual(HN.openWindow([{ title: 'GARDERIE SOIR', date: '2027-02-21' }]), null, 'sans centre de loisirs ouvert : rien à annoncer');
+  const hiver = { name: 'Hiver', start: '2027-02-20', end: '2027-03-08' };
+  assert.deepStrictEqual(HN.reservableWithin([{ from: '2027-02-22', to: '2027-03-05' }], hiver), { from: '2027-02-22', to: '2027-03-05' }, 'période réservable dans les vacances : de telle date à telle date');
+  assert.deepStrictEqual(HN.reservableWithin([{ from: '2027-02-01', to: '2027-03-20' }], hiver), { from: '2027-02-20', to: '2027-03-07' }, 'coupée aux bornes des vacances (fin exclusive)');
+  assert.strictEqual(HN.reservableWithin([{ from: '2027-02-22', to: '2027-03-05' }], { name: 'Printemps', start: '2027-04-17', end: '2027-05-03' }), null, 'une autre période de vacances n\'est pas ouverte pour autant');
 
   console.log("✔ Analyse de l'historique des réservations e-portail (demandes/détail, créneaux ouverts) vérifiée");
 }

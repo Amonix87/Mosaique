@@ -235,23 +235,34 @@ function normalizeReservation(e) {
 // tous les créneaux actuellement "ouverts", pour que le serveur se souvienne de ceux déjà aperçus
 // (table seen_open_slots) — la première apparition d'un créneau ALSH pour une date de vacances donnée
 // EST l'ouverture des réservations pour cette période.
-// Créneaux de centre de loisirs (ALSH) : visibles sur le portail ⇒ les réservations sont ouvertes pour
-// ces dates, même si l'enfant a déjà une demande dessus (liste d'attente, réservé…) et que le créneau
-// n'est donc plus « ouvert » au sens strict. Sinon, quelqu'un qui réserve avant que Mosaïque n'ait
-// vu l'ouverture ferait disparaître la période de la notification.
-const ALSH_EVENT = /alsh|loisirs|journ[ée]e/i;
+// Créneaux « ouverts » au sens du portail (isOuvert===true) : ils ne disent PAS que les réservations sont
+// ouvertes — le portail affiche des créneaux ALSH pour toute l'année alors que seule la période annoncée
+// par la commune est réservable (voir extractReservableWindows). Conservé pour les addons/imports qui
+// fournissent openSlots, mais plus utilisé par la notification « vacances réservables ».
 function extractOpenSlots(events) {
+  return events.filter((e) => e.isOuvert === true).map((e) => ({
+    child: String(e.individu || e.individuNom || '').trim(),
+    title: String(e.title || e.libelle || '').trim(),
+    date: String(e.start || '').slice(0, 10),
+  })).filter((s) => s.child && s.title && s.date);
+}
+
+// La SEULE indication fiable de la période réellement réservable : quand une demande tombe en dehors, le
+// portail la refuse automatiquement et écrit la période dans le commentaire du créneau
+// (« Refus auto: la date demandée est en dehors de la période réservable (du 22-02-2027 au 05-03-2027) »).
+// Rien dans le planning ne la donne avant qu'une demande ait été tentée (vérifié : un créneau d'avril,
+// d'été et un créneau d'hiver réservable sont identiques dans getEventsList()).
+function extractReservableWindows(events) {
   const seen = new Set();
   const out = [];
   for (const e of events) {
-    const title = String(e.title || e.libelle || '').trim();
-    if (!(e.isOuvert === true || ALSH_EVENT.test(title))) continue;
-    const slot = { child: String(e.individu || e.individuNom || '').trim(), title, date: String(e.start || '').slice(0, 10) };
-    if (!slot.child || !slot.title || !slot.date) continue;
-    const key = `${slot.child}|${slot.title}|${slot.date}`;
-    if (seen.has(key)) continue;
-    seen.add(key);
-    out.push(slot);
+    const m = /p[ée]riode r[ée]servable\s*\(du (\d{2})-(\d{2})-(\d{4}) au (\d{2})-(\d{2})-(\d{4})\)/i.exec(String(e.commentaire || ''));
+    if (!m) continue;
+    const from = `${m[3]}-${m[2]}-${m[1]}`;
+    const to = `${m[6]}-${m[5]}-${m[4]}`;
+    if (from > to || seen.has(`${from}|${to}`)) continue;
+    seen.add(`${from}|${to}`);
+    out.push({ from, to });
   }
   return out;
 }
@@ -473,12 +484,13 @@ module.exports = {
     const { events: rawEvents, html: planningHtml } = await fetchReservations(client, baseUrl);
     const reservations = rawEvents.filter(isReserved).map(normalizeReservation)
       .filter((r) => r.child && r.date && withinWindow(r.date));
-    // Créneaux « ouverts » : fenêtre par défaut + fenêtres lointaines (hiver, printemps, été…). Si le
+    // Période réellement réservable (annoncée dans les refus automatiques) : on la cherche aussi dans les
+    // fenêtres lointaines du planning, une demande refusée pouvant porter sur avril ou l'été. Si le
     // balayage lointain échoue, on garde au moins la fenêtre par défaut plutôt que de tout perdre.
     let aheadEvents = [];
     try { aheadEvents = await fetchAheadEvents(client, baseUrl, planningHtml); }
     catch (e) { console.warn(`[e-portail] créneaux lointains non lus (${e.message})`); }
-    const openSlots = extractOpenSlots([...rawEvents, ...aheadEvents]);
+    const reservableWindows = extractReservableWindows([...rawEvents, ...aheadEvents]);
     const invoices = (await fetchInvoices(client, baseUrl, config.circle)).filter((i) => i.date && i.number && i.amount != null);
     if (typeof ctx.needsInvoiceFile === 'function') {
       let done = 0;
@@ -498,7 +510,7 @@ module.exports = {
     // devenues obsolètes (annulées depuis, ou — avant la correction du filtre ci-dessus —
     // importées par erreur alors qu'elles n'étaient en fait pas réservées).
     const { from, to } = windowBounds();
-    return { reservations, invoices, openSlots, reservationsWindow: { source: 'eportail', from, to } };
+    return { reservations, invoices, reservableWindows, reservationsWindow: { source: 'eportail', from, to } };
   },
   syncHistory,
   // Exports supplémentaires réservés aux tests (voir test/smoke.js, même convention que _parseRows
@@ -506,6 +518,7 @@ module.exports = {
   _parseDemandeDetail: parseDemandeDetail,
   _childGivenNameFromLegend: childGivenNameFromLegend,
   _extractOpenSlots: extractOpenSlots,
+  _extractReservableWindows: extractReservableWindows,
   _planningFormFields: planningFormFields,
   _fetchAheadEvents: fetchAheadEvents,
   _makeClient: makeClient,

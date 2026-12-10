@@ -2976,7 +2976,17 @@ function checkImportToken(req, res) {
 // Applique le résultat d'un addon (server/addons/*.js) exactement comme un import manuel : même
 // résolution enfant/cercle, même upsert par external_id. Un addon n'a donc pas besoin de connaître
 // la base de données de Mosaïque, seulement de retourner des éléments au même format.
-function applyAddonResult({ reservations = [], invoices = [], reservationsWindow, openSlots = [] } = {}) {
+function reservableWindowsKnown() {
+  try { const v = JSON.parse(getSetting('reservable_windows', '[]')); return Array.isArray(v) ? v : []; } catch { return []; }
+}
+function storeReservableWindows(found) {
+  const today = nowLocal().slice(0, 10);
+  const all = [...reservableWindowsKnown(), ...found.filter((w) => w && w.from && w.to)];
+  const uniq = new Map();
+  for (const w of all) if (w.to >= today) uniq.set(`${w.from}|${w.to}`, { from: w.from, to: w.to });
+  setSetting('reservable_windows', JSON.stringify([...uniq.values()]));
+}
+function applyAddonResult({ reservations = [], invoices = [], reservationsWindow, openSlots = [], reservableWindows } = {}) {
   const r = reservations.map((item) => {
     const child = resolveImportChild(item);
     return child ? upsertReservation(child.id, item) : { ok: false, error: 'Enfant introuvable.' };
@@ -2989,6 +2999,9 @@ function applyAddonResult({ reservations = [], invoices = [], reservationsWindow
     if (!child) continue;
     db.prepare('INSERT OR IGNORE INTO seen_open_slots(child_id, title, date) VALUES (?,?,?)').run(child.id, slot.title, slot.date);
   }
+  // Périodes réservables annoncées par le portail (voir extractReservableWindows dans eportail.js) : on les
+  // mémorise (celles déjà passées sont oubliées) ; maybeSendHolidayNotices s'en sert pour prévenir.
+  if (Array.isArray(reservableWindows)) storeReservableWindows(reservableWindows);
   // Un addon qui déclare la fenêtre de dates qu'il vient de couvrir (reservationsWindow) nous
   // permet de supprimer ce qui n'y figure plus — annulé depuis la dernière synchronisation, ou (cas
   // qui a motivé cet ajout) importé par erreur par une version antérieure de l'addon. Sans cette
@@ -3301,13 +3314,12 @@ function maybeSendReservationRecap() {
   setSetting('last_resa_recap_date', todayStr);
 }
 
-// Notification « vacances réservables » (pour TOUTES les périodes à venir, voir server/holiday-notices.js) : détection RÉELLE (plus une estimation calendaire) — voir
-// extractOpenSlots dans eportail.js et la table seen_open_slots. Avant que le portail n'ouvre une
-// période, aucun créneau ALSH n'apparaît pour ces dates (pas même « non réservé ») ; la toute première
-// fois qu'on en voit un, c'est que les réservations viennent de s'ouvrir. Vérifié une fois par jour
-// (pas la peine plus souvent : la synchronisation des addons qui alimente seen_open_slots tourne de
-// son côté, voir maybeSyncAddons). Un rappel est renvoyé une semaine après la détection si rien n'est
-// encore réservé, pour ne pas relancer pour rien.
+// Notification « vacances réservables » (pour TOUTES les périodes à venir, voir server/holiday-notices.js).
+// Le portail affiche des créneaux ALSH toute l'année : leur simple présence ne prouve PAS que les réservations
+// sont ouvertes. On se fie à la période réservable que le portail écrit dans ses refus automatiques
+// (extractReservableWindows dans eportail.js), mémorisée par storeReservableWindows. Chaque période n'est
+// signalée qu'une fois (table holiday_notices) ; un rappel est renvoyé une semaine après si rien n'est
+// encore réservé.
 function maybeSendHolidayNotices(force = false) {
   const todayStr = nowLocal().slice(0, 10);
   if (!force && getSetting('last_holiday_check_date', '') === todayStr) return;
@@ -3322,8 +3334,7 @@ function maybeSendHolidayNotices(force = false) {
       const when = `du ${frDate(period.start)} au ${frDate(addDays(period.end, -1))}`;
       const detected = sent('detected');
       if (!detected) {
-        const slots = db.prepare('SELECT title, date FROM seen_open_slots WHERE child_id=? AND date>=? AND date<?').all(child.id, period.start, period.end);
-        const open = holidayNotices.openWindow(slots);
+        const open = holidayNotices.reservableWithin(reservableWindowsKnown(), period);
         if (open) {
           const openText = open.from === open.to ? `le ${frDate(open.from)}` : `du ${frDate(open.from)} au ${frDate(open.to)}`;
           notify(childNotifyTargets(child.id), {

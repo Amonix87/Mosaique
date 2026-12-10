@@ -313,18 +313,17 @@ ne pas découvrir un oubli le lundi matin. Avec une garde partagée, chaque jour
 l'enfant ce jour-là. Les jours de vacances scolaires sont exclus du récapitulatif.
 Le **mercredi matin** et le **mercredi après-midi** sont reconnus (un mercredi complet — matin, repas et après-midi — compte comme une journée complète) ; ils apparaissent aussi dans le calendrier de l'École, avec leurs propres points de couleur.
 
-Pour les prochaines vacances (ALSH), Mosaïque détecte réellement l'ouverture des réservations plutôt
-que de l'estimer : avant l'ouverture, le portail n'affiche absolument rien pour ces dates (pas même un
-créneau non réservé) ; dès qu'un créneau ALSH apparaît pour une date de vacances surveillée, une
-notification part aussitôt (par exemple « Vacances d'hiver : réservations ouvertes », avec les dates
-réellement ouvertes sur le portail, de telle date à telle date, puis la période de vacances).
-**Toutes les périodes à venir** sont surveillées (dans l'année qui vient, **été compris**, surveillé séparément pour juillet et pour août puisque le centre n'ouvre pas forcément les deux en même temps), pas seulement la
-prochaine : les réservations d'Hiver ouvrent bien avant la fin de Noël. La détection se fait à chaque
-synchronisation de l'e-portail (environ une fois par heure), et le contrôle quotidien sert de filet de
-sécurité. La page de planning du portail ne montre qu'environ six semaines autour de la date affichée :
-pour voir l'ouverture des vacances bien avant, la synchronisation rejoue, en simple consultation, le
-filtre du calendrier avec des dates de plus en plus lointaines (jusqu'à environ un an, tous les 28 jours),
-sans jamais créer ni modifier de réservation sur le portail. Une seconde notification
+Pour les prochaines vacances (ALSH), Mosaïque prévient quand le portail annonce une **période réservable**
+qui touche des vacances (par exemple « Vacances d'hiver : réservations ouvertes », de telle date à telle
+date, puis la période de vacances). Attention, le portail affiche des créneaux de centre de loisirs pour
+toute l'année alors que seule la période annoncée par la commune est réservable ; rien dans le planning ne
+la donne à l'avance. La seule trace fiable est le **refus automatique** que le portail inscrit sur une
+demande hors période (« …en dehors de la période réservable (du 22-02-2027 au 05-03-2027) ») : Mosaïque la
+lit sur les créneaux du planning (y compris les mois à venir, que la synchronisation parcourt en simple
+consultation, sans jamais créer ni modifier de réservation) et la mémorise. Donc : tant qu'une demande n'a
+pas été tentée (et refusée) sur le portail, Mosaïque ne peut pas deviner l'ouverture ; dès qu'elle l'est,
+la période réservable est connue de tous. Chaque période de vacances (été : juillet et août séparément) est
+signalée une seule fois. Une seconde notification
 arrive une semaine après la première si rien n'a encore été réservé pour cette période, pour ne pas
 rater la fenêtre. L'heure du récapitulatif du jeudi soir se règle dans Famille → Réglages, et n'apparaît
 que si l'intégration e-portail est activée.
